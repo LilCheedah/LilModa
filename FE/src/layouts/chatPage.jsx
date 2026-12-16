@@ -1,12 +1,16 @@
+import { SOCKET_URL } from '../configs/apiBaseUrl';
+// Previous Railway configuration (retained for reference):
+// const SOCKET_URL = import.meta.env.DEV
+//   ? window.location.origin
+//   : "https://moda-production.up.railway.app";
 // ============================================================================
 // IMPORTS
 // ============================================================================
 import { useEffect, useRef, useState } from 'react';
-import { useNavigate, useLocation } from 'react-router-dom';
+import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import toast from 'react-hot-toast';
 import { 
-  IoShareSocialOutline,
   IoImageOutline,
   IoPaperPlaneOutline,
   IoCreateOutline,
@@ -23,16 +27,21 @@ import {
 
 import SideNav from '../components/SideNav';
 import CartModal from './cart';
+import { showCartNotice } from '../context/CartContext';
 import axiosInstance from '../configs/axiosInstance';
 import { useAuth } from '../context/AuthContext';
 import {
   generateKeyPair,
+  chatStorageKey,
+  getChatDbName,
+  migrateLegacyChatKeys,
   exportPublicKey,
   exportPrivateKey,
   importPublicKey,
   importPrivateKey,
   encryptMessageAES,
   decryptMessageAES,
+  decryptMessage,
   decryptMessageWithAESKey,
   storeKeysSecurely,
   retrieveStoredKeys,
@@ -48,7 +57,7 @@ import {
 // ============================================================================
 // CONSTANTS
 // ============================================================================
-const SOCKET_URL = "https://moda-production.up.railway.app";
+
 
 // ============================================================================
 // MAIN COMPONENT
@@ -63,6 +72,11 @@ const ChatPage = () => {
   
   const messagesEndRef = useRef(null);
   const socketRef = useRef(null);
+  const decryptRef = useRef(null);
+  const keyOwnerRef = useRef(null);
+  const refetchRef = useRef(null);
+  const chatImageInput = useRef(null);
+  const [uploadingImage, setUploadingImage] = useState(false);
   const typingTimeoutRef = useRef(null);
   const selectedConversationRef = useRef(null);
 
@@ -74,6 +88,7 @@ const ChatPage = () => {
   const [messages, setMessages] = useState([]);
   const [messageInput, setMessageInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [showEncryptionInfo, setShowEncryptionInfo] = useState(false);
   const [isTyping, setIsTyping] = useState(false);
   const [typingUser, setTypingUser] = useState(null);
   
@@ -99,6 +114,8 @@ const ChatPage = () => {
   const [showPinModal, setShowPinModal] = useState(false);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
+  const recoveryBusyRef = useRef(false);
   const [isSettingPin, setIsSettingPin] = useState(false);
   const [confirmPin, setConfirmPin] = useState('');
   
@@ -115,6 +132,10 @@ const ChatPage = () => {
   // ============================================================================
   // EFFECTS - INITIALIZATION
   // ============================================================================
+  useEffect(()=>{
+    if(keyOwnerRef.current!==user?.id){keyOwnerRef.current=user?.id;setHasKeys(false);setPrivateKey(null);setPublicKey(null);setMessages([]);setConversations([]);setSelectedConversation(null);}
+  },[user?.id]);
+
   useEffect(() => {
     selectedConversationRef.current = selectedConversation;
   }, [selectedConversation]);
@@ -149,12 +170,15 @@ const ChatPage = () => {
 
   // Fetch messages when conversation changes
   useEffect(() => {
-    if (selectedConversation) {
-      setMessages([]); // Clear messages when switching conversations
-      fetchMessages(selectedConversation.id);
-      markAsRead(selectedConversation.id);
-    }
+    setMessages([]);
   }, [selectedConversation?.id]);
+
+  useEffect(() => {
+    if (selectedConversation && hasKeys) {
+      void fetchMessages(selectedConversation.id);
+      void markAsRead(selectedConversation.id);
+    }
+  }, [selectedConversation?.id, hasKeys]);
 
   // Auto-scroll to bottom when new messages arrive
   useEffect(() => {
@@ -164,150 +188,45 @@ const ChatPage = () => {
   // ============================================================================
   // ENCRYPTION - STATUS CHECK
   // ============================================================================
-  const checkEncryptionStatus = async () => {
-    console.log('🔍 checkEncryptionStatus called');
+  const sendChatImage = async(event) => {
+    const file=event.target.files?.[0];event.target.value='';
+    if(!file || !selectedConversation) return;
+    if(file.size>5*1024*1024 || !['image/png','image/jpeg','image/gif','image/webp'].includes(file.type)){toast.error('Choose PNG, JPEG, GIF or WebP up to 5 MB');return;}
+    setUploadingImage(true);
     try {
-      // Step 1: Check localStorage
-      const hasLocal = hasStoredKeys();
-      
-      // Step 2: Check IndexedDB
-      let hasIndexedDB = false;
-      try {
-        const db = await new Promise((resolve, reject) => {
-          // Don't specify version
-          const request = indexedDB.open('ModaChatEncryption');
-          request.onsuccess = () => resolve(request.result);
-          request.onerror = () => reject(request.error);
-          request.onupgradeneeded = (event) => {
-            // Database doesn't exist yet, so no keys stored
-            reject(new Error('Database not initialized'));
-          };
-        });
-        
-        // Check if the object store exists
-        if (!db.objectStoreNames.contains('keys')) {
-          console.log('IndexedDB: keys object store does not exist');
-          db.close();
-        } else {
-          const transaction = db.transaction(['keys'], 'readonly');
-          const store = transaction.objectStore('keys');
-          const privateKey = await new Promise((resolve, reject) => {
-            const request = store.get('privateKey');
-            request.onsuccess = () => resolve(request.result);
-            request.onerror = () => reject(request.error);
-          });
-          
-          hasIndexedDB = !!privateKey;
-          console.log('IndexedDB: privateKey found =', hasIndexedDB);
-          db.close();
-        }
-      } catch (dbError) {
-        console.log('IndexedDB check failed:', dbError.message || dbError);
+      const form=new FormData();form.append('image',file);
+      const uploaded=await axiosInstance.post('/chat/image',form,{headers:{'Content-Type':'multipart/form-data'},timeout:30000});
+      const response=await axiosInstance.post('/chat/message',{conversationId:selectedConversation.id,messageType:'IMAGE',imageUrl:uploaded.data.imageUrl});
+      const message=response.data.data||response.data;
+      setMessages(prev=>prev.some(m=>m.id===message.id)?prev:[...prev,message]);updateConversationInList(selectedConversation.id,message);
+    }catch(error){toast.error(error.response?.data?.message||'Image could not be sent');}finally{setUploadingImage(false);}
+  };
+
+  const checkEncryptionStatus = async () => {
+    // Legacy network-error fallback opened key setup; keep existing keys locked until the backup can be checked.
+    try {
+      let backup=null;
+      try {backup=(await axiosInstance.get('/chat/encrypted-keys')).data;}
+      catch(error) {if(error.response?.status!==404 || !error.response?.data?.requiresSetup) throw error;}
+      if(backup?.publicKey) await migrateLegacyChatKeys(backup.publicKey);
+      const hasLocal=hasStoredKeys();
+      const devices=(await axiosInstance.get('/devices')).data.devices || [];
+      const fingerprint=getDeviceIdentifier().match(/\[(.*?)\]/)?.[1];
+      const trusted=devices.some(device=>fingerprint && device.name.match(/\[(.*?)\]/)?.[1]===fingerprint);
+      if(trusted && hasLocal && localStorage.getItem(chatStorageKey('chat_public_key'))===backup?.publicKey) {
+        const db=await new Promise((resolve,reject)=>{const r=indexedDB.open(getChatDbName());r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+        const key=await new Promise((resolve,reject)=>{const r=db.transaction('keys','readonly').objectStore('keys').get('privateKey');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});db.close();
+        if(key){setPublicKey(await importPublicKey(backup.publicKey));setPrivateKey(key);setHasKeys(true);setEncryptionStatus('ready');return;}
       }
-      
-      // Step 3: Check if server has encryption keys
-      let serverHasKeys = false;
-      try {
-        console.log('🔍 Checking server for encryption keys...');
-        const keysResponse = await axiosInstance.get('/chat/encrypted-keys');
-        serverHasKeys = !!(keysResponse.data.encryptedPrivateKey && keysResponse.data.privateKeyIV);
-      } catch (serverError) {
-        console.log('Server keys check failed:', serverError);
-      }
-      
-      // Step 4: Check if current device is trusted
-      let isDeviceTrusted = false;
-      try {
-        const currentDeviceId = getDeviceIdentifier();
-        const currentFingerprint = currentDeviceId.match(/\[(.*?)\]/)?.[1];
-        
-        const devicesResponse = await axiosInstance.get('/devices');
-        const devices = devicesResponse.data.devices || [];
-        
-        // Check if current device fingerprint matches any registered device
-        const matchedDevice = devices.find((device) => {
-          // Extract fingerprint from device name if it contains one
-          const deviceFingerprint = device.name.match(/\[(.*?)\]/)?.[1];
-          return deviceFingerprint === currentFingerprint;
-        });
-        
-        isDeviceTrusted = !!matchedDevice;
-        
-        if (matchedDevice) {
-          // Update device activity
-          await axiosInstance.put(`/devices/${encodeURIComponent(matchedDevice.name)}/activity`);
-          console.log('Device activity updated');
-        } else {
-          console.log('Device not registered');
-        }
-      } catch (deviceError) {
-        console.log('Device registration check failed:', deviceError);
-      }
-      
-      console.log('🔍 Encryption status:', { 
-        hasLocal, 
-        hasIndexedDB, 
-        isDeviceTrusted,
-        serverHasKeys 
-      });
-      
-      // If device is trusted and has local keys, auto-load without PIN
-      if (isDeviceTrusted && (hasLocal || hasIndexedDB)) {
-        try {
-          // Try to load keys from localStorage or IndexedDB
-          const storedPublicKey = localStorage.getItem('chat_public_key');
-          if (storedPublicKey && hasIndexedDB) {
-            const db = await new Promise((resolve, reject) => {
-              const request = indexedDB.open('ModaChatEncryption');
-              request.onsuccess = () => resolve(request.result);
-              request.onerror = () => reject(request.error);
-            });
-            
-            const transaction = db.transaction(['keys'], 'readonly');
-            const store = transaction.objectStore('keys');
-            const privateKey = await new Promise((resolve, reject) => {
-              const request = store.get('privateKey');
-              request.onsuccess = () => resolve(request.result);
-              request.onerror = () => reject(request.error);
-            });
-            
-            if (privateKey) {
-              const importedPublicKey = await importPublicKey(storedPublicKey);
-              setPublicKey(importedPublicKey);
-              setPrivateKey(privateKey);
-              setHasKeys(true);
-              setEncryptionStatus('ready')
-              db.close();
-              return;
-            }
-            db.close();
-          }
-        } catch (autoLoadError) {
-          console.error('Auto-load failed:', autoLoadError);
-        }
-      }
-      
-      if (hasLocal || hasIndexedDB || serverHasKeys) {
-        // Keys exist somewhere, ask for PIN to unlock
-        setShowPinModal(true);
-        setIsSettingPin(false);
-      } else {
-        // No keys anywhere, need to set up new encryption
-        setShowPinModal(true);
-        setIsSettingPin(true);
-      }
-    } catch (error) {
-      console.error('Failed to check encryption status:', error);
-      // Default to setup mode on error
-      setShowPinModal(true);
-      setIsSettingPin(true);
-    }
+      setIsSettingPin(!backup && !hasLocal);setShowPinModal(true);setEncryptionStatus('locked');
+    }catch(error){setEncryptionStatus('error');toast.error('Cannot check Chat keys. Retry when your connection is available.');}
   };
 
   // ============================================================================
   // ENCRYPTION - PIN HANDLING
   // ============================================================================
   const handlePinSubmit = async () => {
+    if (encryptionStatus === 'initializing') return;
     setPinError('');
     
     // Trim PIN to remove any accidental whitespace
@@ -325,7 +244,7 @@ const ChatPage = () => {
       await setupEncryptionWithPin(trimmedPin);
     } else {
       // Check if we have a local token
-      const hasLocalToken = localStorage.getItem('chat_pin_token');
+      const hasLocalToken = localStorage.getItem(chatStorageKey('chat_pin_token'));
       
       if (hasLocalToken) {
         // Verify PIN against local token
@@ -378,20 +297,24 @@ const ChatPage = () => {
       const envelopeData = await createEnvelopeEncryption(privateKeyPem, pin, codes);
       console.log('✅ Envelope encryption created');
       
-      // Store non-extractable private key in IndexedDB locally
-      await storeKeysSecurely(publicKeyPem, newPrivateKey, pin);
-      
       const currentDeviceId = getDeviceIdentifier();
       
       // Upload envelope encryption data to server
       await axiosInstance.post('/chat/setup-encryption', {
         publicKey: publicKeyPem,
+        deviceId: getDeviceIdentifier(),
         encryptedPrivateKey: envelopeData.encryptedPrivateKey,
         privateKeyIV: envelopeData.privateKeyIV,
         masterKeyWrappedByPin: envelopeData.masterKeyWrappedByPin,
         pinWrapIV: envelopeData.pinWrapIV,
         recoveryCodeWraps: envelopeData.recoveryCodeWraps
       });
+      // Preserve prior local keys if saving the server backup fails.
+      try {
+        await storeKeysSecurely(publicKeyPem, newPrivateKey, pin);
+      } catch {
+        showCartNotice({ name: 'Chat security' }, 'Backup saved. This browser could not store a local copy.');
+      }
       console.log('✅ Envelope encryption uploaded to server');
       
       // Register current device
@@ -419,7 +342,7 @@ const ChatPage = () => {
       setEncryptionStatus('ready');
       
       if (isRecovery) {
-        toast.success('🔐 New PIN set successfully');
+        showCartNotice({ name: 'Chat security' }, '🔐 New PIN set successfully');
       }
     } catch (error) {
       console.error('Encryption setup failed:', error);
@@ -505,7 +428,6 @@ const ChatPage = () => {
         );
         
         // Import the decrypted private key
-        const { importPrivateKey } = await import('../utils/encryption');
         const restoredPrivateKey = await importPrivateKey(privateKeyPem);
         const importedPublicKey = await importPublicKey(serverKeys.publicKey);
         
@@ -518,7 +440,7 @@ const ChatPage = () => {
         setEncryptionStatus('ready');
         setShowPinModal(false);
         setPinInput('');
-        toast.success('🔐 Keys restored from server');
+        showCartNotice({ name: 'Chat security' }, '🔐 Keys restored from server');
         console.log('✅ Token created in localStorage for future use');
         
         // Register device if not already registered
@@ -539,7 +461,7 @@ const ChatPage = () => {
 
         
         // Try to load local keys anyway (they'll work on this device)
-        const localStoragePublicKey = localStorage.getItem('chat_public_key');
+        const localStoragePublicKey = localStorage.getItem(chatStorageKey('chat_public_key'));
         if (localStoragePublicKey) {
           try {
             // Verify PIN with local token
@@ -663,47 +585,34 @@ const ChatPage = () => {
   };
   
   const handleRecoveryCodeSubmit = async () => {
-    setRecoveryError('');
-    
-    if (!recoveryCodeInput.trim()) {
+    if (recoveryBusyRef.current) return;
+    const code = recoveryCodeInput.trim();
+    if (!code) {
       setRecoveryError('Please enter a recovery code');
       return;
     }
-    
+
+    recoveryBusyRef.current = true;
+    setRecoveryBusy(true);
+    setRecoveryError('');
     try {
-      // Recover with code using envelope decryption
-      const privateKeyPem = await recoverWithCode(recoveryCodeInput.trim(), axiosInstance);
-      
-      // Import the recovered private key
-      const recoveredPrivateKey = await importPrivateKey(privateKeyPem);
-      
-      // Get public key from localStorage or server
-      let publicKeyPem = localStorage.getItem('chat_public_key');
-      if (!publicKeyPem) {
-        const response = await axiosInstance.get('/chat/encrypted-keys');
-        publicKeyPem = response.data.publicKey;
-      }
-      
-      const importedPublicKey = await importPublicKey(publicKeyPem);
-      
-      // Restore keys immediately
-      setPublicKey(importedPublicKey);
-      setPrivateKey(recoveredPrivateKey);
+      const keys = await recoverWithCode(code, axiosInstance);
+      setPublicKey(keys.publicKey);
+      setPrivateKey(keys.privateKey);
       setHasKeys(true);
       setEncryptionStatus('ready');
-      
-      // Close recovery modal and ask for new PIN
       setShowForgotPinModal(false);
       setRecoveryCodeInput('');
       setShowPinModal(true);
       setIsSettingPin(true);
       setPinInput('');
       setConfirmPin('');
-      
-      toast.success('Recovery successful! Please set a new PIN');
-    } catch (error) {
-      console.error('Recovery failed:', error);
-      setRecoveryError('Invalid recovery code or decryption failed');
+      showCartNotice({ name: 'Chat security' }, 'Recovery successful. Set a new PIN.');
+    } catch {
+      setRecoveryError('Invalid or used recovery code, or backup unavailable');
+    } finally {
+      recoveryBusyRef.current = false;
+      setRecoveryBusy(false);
     }
   };
   
@@ -751,14 +660,16 @@ const ChatPage = () => {
 
     socketRef.current = io(SOCKET_URL, {
       query: { userId: user.id },
+      auth: { token: localStorage.getItem("auth_token") },
       transports: ["websocket"],
     });
 
+    socketRef.current.on('connect',()=>{void refetchRef.current?.();});
     socketRef.current.on('new-message', async ({ conversationId, message }) => {
       // Decrypt incoming message if needed
-      const decryptedMessage = await decryptIncomingMessage(message);
+      const decryptedMessage = await decryptRef.current(message);
       
-      console.log('🔔 New message received:', decryptedMessage);
+
       
       if (selectedConversationRef.current?.id === conversationId) {
         setMessages(prev => {
@@ -825,7 +736,8 @@ const ChatPage = () => {
         decryptedContent = await decryptMessageWithAESKey(
           message.encryptedContent,
           message.iv,
-          message.aesKey
+          // Read legacy raw-key messages only; all new text messages require RSA-wrapped sender keys.
+          message.aesKey.startsWith('rsa:') ? await decryptMessage(message.aesKey.slice(4),privateKey) : message.aesKey
         );
       } else if (message.encryptedAESKey) {
         // Receiver: decrypt AES key with private key, then decrypt message
@@ -865,6 +777,13 @@ const ChatPage = () => {
     }
   };
 
+  decryptRef.current=decryptIncomingMessage;
+  refetchRef.current=async()=>{await fetchConversations();const conversationId = selectedConversationRef.current?.id;
+    if (conversationId && hasKeys) {
+      await fetchMessages(conversationId);
+      if (selectedConversationRef.current?.id === conversationId) await markAsRead(conversationId);
+    }};
+
   const updateConversationInList = (conversationId, lastMessage) => {
     setConversations(prev => {
       const updated = prev.map(conv => {
@@ -873,9 +792,9 @@ const ChatPage = () => {
             ...conv,
             lastMessage,
             updatedAt: new Date().toISOString(),
-            unreadCount: selectedConversation?.id === conversationId 
-              ? 0 
-              : (conv.unreadCount || 0) + 1
+            unreadCount: selectedConversationRef.current?.id === conversationId
+              ? 0
+              : (conv.unreadCount || 0) + (lastMessage.senderId === user.id ? 0 : 1)
           };
         }
         return conv;
@@ -901,21 +820,6 @@ const ChatPage = () => {
       
       setSelectedConversation(transformedConversation);
       
-      // Set initial messages from the conversation response
-      if (conversation.messages && conversation.messages.length > 0) {
-        // Decrypt messages if needed
-        if (privateKey) {
-          const decryptedMessages = await Promise.all(
-            conversation.messages.map(msg => decryptIncomingMessage(msg))
-          );
-          setMessages(decryptedMessages);
-        } else {
-          setMessages(conversation.messages);
-        }
-      } else {
-        setMessages([]);
-      }
-      
       // Add to conversation list if not exists
       setConversations(prev => {
         const exists = prev.some(c => c.id === conversation.id);
@@ -940,29 +844,23 @@ const ChatPage = () => {
       if (before) params.before = before;
       const response = await axiosInstance.get(`/chat/messages/${conversationId}`, { params });
       
-      // Response format: { messages: [...] }
       const fetchedMessages = response.data.messages || [];
-      
-      // 🔐 Decrypt messages if they are encrypted
-      if (privateKey && fetchedMessages.length > 0) {
-        const decryptedMessages = await Promise.all(
-          fetchedMessages.map(msg => decryptIncomingMessage(msg))
-        );
-        
-        if (before) {
-          // Prepend older messages for pagination
-          setMessages(prev => [...decryptedMessages, ...prev]);
-        } else {
-          // Initial load
-          setMessages(decryptedMessages);
+      // Use the latest unlocked keys; merge by ID so a history refresh does not discard live messages.
+      const restored = await Promise.all(fetchedMessages.map(msg => decryptRef.current(msg)));
+      if (selectedConversationRef.current?.id !== conversationId) return;
+      setMessages(previous => {
+        const byId = new Map(restored.map(message => [message.id, message]));
+        for (const message of previous) {
+          if (message.conversationId !== conversationId) continue;
+          const saved = byId.get(message.id);
+          byId.set(message.id, saved ? {
+            ...saved,
+            content: saved.content || message.content,
+            isRead: saved.isRead || message.isRead,
+          } : message);
         }
-      } else {
-        if (before) {
-          setMessages(prev => [...fetchedMessages, ...prev]);
-        } else {
-          setMessages(fetchedMessages);
-        }
-      }
+        return [...byId.values()].sort((a, b) => a.id - b.id);
+      });
     } catch (error) {
       console.error('Error fetching messages:', error);
       toast.error('Failed to load messages');
@@ -1003,7 +901,7 @@ const ChatPage = () => {
       if (friendPublicKey && hasKeys && privateKey) {
         try {
           console.log('🔐 Encrypting message before sending...');
-          const encrypted = await encryptMessageAES(originalContent, privateKey, friendPublicKey);
+          const encrypted = await encryptMessageAES(originalContent, publicKey, friendPublicKey);
           console.log('✅ Message encrypted successfully');
           
           messageData = {
@@ -1024,7 +922,7 @@ const ChatPage = () => {
           return; // Don't send if encryption fails
         }
       } else {
-        console.log('⚠️ Sending unencrypted message (missing encryption keys)');
+        toast.error('Both users must set up and unlock Chat before sending encrypted text.');setMessageInput(originalContent);setSending(false);return;
       }
 
       // Only send after successful encryption (or if encryption not required)
@@ -1137,9 +1035,23 @@ const ChatPage = () => {
   // ============================================================================
   // RENDER
   // ============================================================================
+  const query = searchQuery.trim().toLowerCase();
+  const visibleConversations = query && !selectedConversation
+    ? conversations.filter(conversation => {
+        const friend = conversation.otherUser || (conversation.user1Id === user?.id ? conversation.user2 : conversation.user1);
+        return friend?.name?.toLowerCase().includes(query) ||
+          conversation.lastMessage?.content?.toLowerCase().includes(query);
+      })
+    : conversations;
+  const visibleMessages = query
+    ? messages.filter(message => !message.productId && message.messageType !== 'IMAGE' &&
+        message.content?.toLowerCase().includes(query))
+    : messages;
+
   return (
-    <div className="flex h-screen relative-container text-[#353535]">
+    <div className="flex h-dvh bg-[#f5f1e8] font-Jsans text-[#434237]">
       <SideNav onCartOpen={() => setCartOpen(true)} />
+      {encryptionStatus==='error' && !showPinModal && <div role="alert" className="fixed top-4 right-4 z-50 rounded-xl border border-[#bfaf92] bg-[#434237] text-white p-4">Chat keys could not be loaded. <button className="underline" onClick={checkEncryptionStatus}>Retry key check</button></div>}
 
       {/* ====================================================================== */}
       {/* PIN MODAL */}
@@ -1204,7 +1116,7 @@ const ChatPage = () => {
 
               <button
                 onClick={handlePinSubmit}
-                disabled={!pinInput || (isSettingPin && !confirmPin)}
+                disabled={encryptionStatus === 'initializing' || !pinInput || (isSettingPin && !confirmPin)}
                 className="w-full bg-[#434237] text-white py-3 rounded-lg font-medium hover:bg-[#5a594f] disabled:opacity-50 disabled:cursor-not-allowed transition"
               >
                 {isSettingPin ? 'Set PIN' : 'Unlock'}
@@ -1373,7 +1285,7 @@ const ChatPage = () => {
 
               <button
                 onClick={handleRecoveryCodeSubmit}
-                disabled={!recoveryCodeInput}
+                disabled={!recoveryCodeInput || recoveryBusy}
                 className="w-full bg-[#434237] text-white py-3 rounded-lg font-medium hover:bg-[#5a594f] disabled:opacity-50 disabled:cursor-not-allowed transition"
               >
                 Verify Recovery Code
@@ -1391,14 +1303,15 @@ const ChatPage = () => {
       {/* ====================================================================== */}
       {/* CONVERSATIONS SIDEBAR */}
       {/* ====================================================================== */}
-      <div className="flex-1 ml-20 flex ">
-        <div className="w-96 border-r-[0.1px] border-[#BFAF92] flex flex-col ">
+      <div className="flex min-w-0 flex-1 flex-col gap-2 overflow-hidden p-2 min-[900px]:flex-row sm:gap-4 sm:p-4">
+        <div className="flex min-h-0 modattach-chat-list shrink-0 flex-col overflow-hidden rounded-2xl border border-[#d9ccb3] bg-[#faf5ea] min-[900px]:w-[16.2rem]">
           {/* Sidebar Header */}
           <div className="p-4 ">
             <div className="flex items-center justify-between my-4">
               <div className="flex items-center gap-2">
                 <h2 className="text-xl font-semibold">{user?.name || 'User'}</h2>
-                <IoCreateOutline className="text-xl cursor-pointer" />
+                <Link to="/setting" title="Edit profile" aria-label="Edit profile"
+                  className="rounded-lg p-2 hover:bg-[#eee3ce]"><IoCreateOutline className="text-xl" /></Link>
               </div>
             </div>
             
@@ -1409,46 +1322,22 @@ const ChatPage = () => {
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search"
-                className="w-full bg-[#BFAF92] text-white pl-8 pr-4 py-2 rounded-full  text-sm"
+                aria-label={selectedConversation ? 'Search loaded messages' : 'Search conversations'}
+                placeholder={selectedConversation ? 'Search messages…' : 'Search conversations…'}
+                className="w-full rounded-xl border border-[#d9ccb3] bg-white pl-8 pr-3 py-2 text-sm focus:outline-[#8b795f]"
               />
             </div>
           </div>
 
-          {/* User Note Section */}
-          <div className="px-4 py-2 ">
-            <div className="flex items-center gap-3 rounded-lg transition">
-              <div className="relative">
-                <div className="w-16 h-16 rounded-full flex items-center justify-center">
-                  <img className="w-16 h-16 rounded-full object-cover"
-                       src={user.avatar?.url} 
-                       alt="User Avatar"  
-                  />
-                </div>
-                <div className="absolute bottom-0 right-0 w-4 h-4 bg-[#FFFFFF] rounded-full flex items-center justify-center text-xs">
-                  +
-                </div>
-              </div>
-              <div>
-                <p className="text-sm font-medium">Your note</p>
-              </div>
-            </div>
-          </div>
-
-          {/* Tab Navigation */}
-          <div className="flex px-4 py-2 items-center ">
-            <div className="flex-1 text-lg font-semibold ">
-              Messages
-            </div>
-            <div className=" justify-end text-sm text-gray-400 ">
-              Requests
-            </div>
+          <div className="flex items-center justify-between gap-2 px-4 py-2">
+            <h1 className="text-lg font-semibold">Messages</h1>
+            <Link to="/modattach/friends" className="text-xs underline">Friends</Link>
           </div>
 
           {/* Conversation List */}
           <div className="flex-1 overflow-y-auto">
-            {conversations.length > 0 ? (
-              conversations.map((conv) => {
+            {visibleConversations.length > 0 ? (
+              visibleConversations.map((conv) => {
                 // Determine the other user (not current user)
                 const friend = conv.otherUser || (conv.user1Id === user.id ? conv.user2 : conv.user1);
                 const isSelected = selectedConversation?.id === conv.id;
@@ -1456,6 +1345,7 @@ const ChatPage = () => {
                   <div
                     key={conv.id}
                     onClick={() => {
+                      setSearchQuery('');
                       setSelectedConversation(conv);
                       // Fetch friend's public key for encryption
                       if (hasKeys && conv.otherUser?.id) {
@@ -1468,8 +1358,8 @@ const ChatPage = () => {
                   >
                     <div className="flex items-center gap-3 w-full">
                       <div className="relative">
-                        <div className="w-16 h-16 rounded-full bg-gradient-to-br from-yellow-400 to-pink-500 flex items-center justify-center">
-                          <div className="w-16 h-16 rounded-full bg-gray-700 flex items-center justify-center text-lg font-semibold">
+                        <div className="w-16 h-16 rounded-full bg-[#d9ccb3] flex items-center justify-center">
+                          <div className="w-16 h-16 rounded-full bg-[#6b604c] text-white flex items-center justify-center text-lg font-semibold">
                             {friend?.name?.charAt(0).toUpperCase()}
                           </div>
                         </div>
@@ -1509,9 +1399,9 @@ const ChatPage = () => {
               })
             ) : (
               <div className="p-8 text-center">
-                <p className="text-gray-400 text-sm">No messages yet</p>
+                <p className="text-sm text-[#686050]">{query && !selectedConversation ? "No matching conversations" : "No messages yet"}</p>
                 <button
-                  onClick={() => navigate('/friends')}
+                  onClick={() => navigate('/modattach/friends')}
                   className="mt-4 px-4 py-2 bg-[#434237] text-white text-sm rounded-lg hover:bg-[#5a594f] transition"
                 >
                   Find Friends
@@ -1524,14 +1414,14 @@ const ChatPage = () => {
         {/* ================================================================== */}
         {/* CHAT AREA */}
         {/* ================================================================== */}
-        <div className="flex-1 flex flex-col">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[#d9ccb3] bg-[#fffaf1]">
           {selectedConversation ? (
             <>
               {/* Chat Header */}
-              <div className="p-4 border-b-[0.1px] border-[#BFAF92]  flex items-center justify-between">
+              <div className="flex items-center justify-between border-b border-[#d9ccb3] bg-[#faf5ea] p-4">
                 <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-full bg-gradient-to-br from-yellow-400 to-pink-500 flex items-center justify-center">
-                    <div className="w-9 h-9 rounded-full bg-gray-700 flex items-center justify-center text-sm font-semibold">
+                  <div className="w-10 h-10 rounded-full bg-[#d9ccb3] flex items-center justify-center">
+                    <div className="w-9 h-9 rounded-full bg-[#6b604c] text-white flex items-center justify-center text-sm font-semibold">
                       {selectedConversation.otherUser?.name?.charAt(0).toUpperCase()}
                     </div>
                   </div>
@@ -1541,7 +1431,7 @@ const ChatPage = () => {
                     {encryptionStatus === 'ready' && (
                       <div className="flex items-center gap-1 text-xs text-green-500">
                         <IoShieldCheckmarkOutline className="text-sm" />
-                        <span>End-to-end encrypted</span>
+                        <span>Encrypted Chat</span>
                       </div>
                     )}
                     {encryptionStatus === 'error' && (
@@ -1553,25 +1443,33 @@ const ChatPage = () => {
                   </div>
                 </div>
                 
-                <button className="p-2 hover:bg-gray-900 rounded-full transition">
+                <button type="button" aria-label="About Encrypted Chat" aria-expanded={showEncryptionInfo}
+                  onClick={() => setShowEncryptionInfo(open => !open)}
+                  className="rounded-full p-2 transition hover:bg-white hover:shadow-sm">
                   <IoInformationCircleOutline className="text-2xl" />
                 </button>
               </div>
 
+              {showEncryptionInfo && (
+                <div className="border-b border-[#d9ccb3] bg-[#eee3ce] p-3 text-xs leading-relaxed" role="region" aria-label="About Encrypted Chat">
+                  Standard text messages are encrypted on your device and opened with your Chat keys.
+                  Your PIN or a recovery code unlocks the backup. Images, product cards and their notes are not end-to-end encrypted.
+                </div>
+              )}
               {/* Messages Area */}
               <div className="flex-1 overflow-y-auto p-6">
                 {loading ? (
                   <div className="text-center py-8 text-gray-400">Loading messages...</div>
-                ) : messages.length > 0 ? (
+                ) : visibleMessages.length > 0 ? (
                   <div className="space-y-4">
-                    {messages.map((msg, index) => {
+                    {visibleMessages.map(msg => {
                       const isOwn = msg.senderId === user?.id;
-                      const isLastOwnMessage = isOwn && index === messages.length - 1;
+                      const isLastOwnMessage = isOwn && msg.id === messages.at(-1)?.id;
                       
                       return (
                         <div key={msg.id} className={`flex ${isOwn ? 'justify-end' : 'justify-start'}`}>
                           {!isOwn && (
-                            <div className="w-7 h-7 rounded-full bg-gray-700 flex items-center justify-center text-xs font-semibold mr-2 flex-shrink-0 overflow-hidden">
+                            <div className="w-7 h-7 rounded-full bg-[#6b604c] text-white flex items-center justify-center text-xs font-semibold mr-2 flex-shrink-0 overflow-hidden">
                               <img 
                                 src={msg.sender?.avatar?.url || selectedConversation.otherUser?.avatar?.url || ""} 
                                 alt={msg.sender?.name || selectedConversation.otherUser?.name || "User"}
@@ -1580,25 +1478,22 @@ const ChatPage = () => {
                             </div>
                           )}
                           
-                          <div className={`max-w-xs`}>
-                            {!msg.productId && (
+                          <div className="min-w-0 max-w-xs">
+                            {msg.messageType==='IMAGE' && msg.imageUrl && <img src={msg.imageUrl} alt="Shared image" loading="lazy" className="max-w-full max-h-72 rounded-xl object-contain" />}
+                            {!msg.productId && msg.messageType!=='IMAGE' && (
                               <div className={`rounded-3xl px-4 py-2 ${
                                 isOwn ? 'bg-[#434237] text-white' : 'bg-[#BFAF92]/50 text-black'
                               }`}>
-                                <p className="text-sm">{msg.content}</p>
-                                {/* 🔐 Encryption indicator */}
-                                {msg.isEncrypted && (
-                                  <div className="flex items-center gap-1 mt-1 text-xs opacity-70">
-                                    <IoShieldCheckmarkOutline className="text-xs" />
-                                    <span>Encrypted</span>
-                                  </div>
-                                )}
+                                {msg.messageType === 'PRODUCT' && <p className="mb-1 text-xs opacity-80">Product note</p>}
+                                <p className="break-words text-sm">{msg.content || (msg.isEncrypted ? 'Unlock Chat to read this message' : '')}</p>
+
                               </div>
                             )}
                             
                             {msg.productId && msg.product && (
-                              <div className="border border-gray-700 rounded-2xl p-3 bg-[#1a1a1a] cursor-pointer hover:bg-[#262626] transition"
-                                   onClick={() => navigate(`/product?id=${msg.product.id}`)}>
+                              <>
+                              <Link to={`/product?id=${msg.product.id}`} className="block rounded-xl border border-[#bfaf92] bg-[#e6dac4] p-3 text-[#434237] hover:bg-[#eee3ce]">
+                                <p className="mb-2 text-xs font-semibold">Shared product</p>
                                 <div className="flex gap-3">
                                   {msg.product.mainImg && (
                                     <img 
@@ -1609,13 +1504,13 @@ const ChatPage = () => {
                                   )}
                                   <div className="flex-1">
                                     <h4 className="font-semibold text-sm">{msg.product.name}</h4>
-                                    <p className="text-sm text-gray-400">{msg.product.price} VND</p>
+                                    <p className="text-sm text-[#686050]">{msg.product.price} VND</p>
                                   </div>
                                 </div>
-                                {msg.content && (
-                                  <p className="text-sm text-gray-300 mt-2">{msg.content}</p>
-                                )}
-                              </div>
+                                <span className="mt-2 block text-xs font-semibold underline">View product</span>
+                              </Link>
+                              {msg.content && <p className="mt-2 rounded-xl bg-[#eee3ce] p-2 text-sm break-words">{msg.content}</p>}
+                              </>
                             )}
                             
                             {/* Time and read status for last own message */}
@@ -1627,7 +1522,7 @@ const ChatPage = () => {
                           </div>
                           
                           {isOwn && (
-                            <div className="w-7 h-7 rounded-full bg-gray-700 flex items-center justify-center text-xs font-semibold ml-2 flex-shrink-0 overflow-hidden">
+                            <div className="w-7 h-7 rounded-full bg-[#6b604c] text-white flex items-center justify-center text-xs font-semibold ml-2 flex-shrink-0 overflow-hidden">
                               <img 
                                 src={user?.avatar?.url || ""} 
                                 alt={user?.name || "You"}
@@ -1642,7 +1537,7 @@ const ChatPage = () => {
                     {/* Typing Indicator */}
                     {isTyping && (
                       <div className="flex justify-start">
-                        <div className="w-7 h-7 rounded-full bg-gray-700 flex items-center justify-center text-xs font-semibold mr-2 flex-shrink-0 overflow-hidden">
+                        <div className="w-7 h-7 rounded-full bg-[#6b604c] text-white flex items-center justify-center text-xs font-semibold mr-2 flex-shrink-0 overflow-hidden">
                           <img 
                             src={selectedConversation.otherUser?.avatar?.url || ""} 
                             alt={selectedConversation.otherUser?.name || "User"}
@@ -1662,27 +1557,29 @@ const ChatPage = () => {
                     <div ref={messagesEndRef} />
                   </div>
                 ) : (
-                  <div className="text-center py-16">
-                    <div className="inline-flex items-center justify-center w-20 h-20 border-2 border-white rounded-full mb-4">
-                      <IoPaperPlaneOutline className="text-3xl" />
-                    </div>
-                    <h3 className="text-xl font-normal mb-2">Your messages</h3>
-                    <p className="text-gray-400 text-sm mb-6">Send a message to start a chat.</p>
-                    <button
-                      onClick={() => setMessageInput('Hello!')}
-                      className="px-6 py-2 bg-[#434237] text-white text-sm font-semibold rounded-lg hover:bg-[#5a594f] transition"
-                    >
-                      Send message
-                    </button>
+                  <div className="px-4 py-14 text-center">
+                    {query ? (
+                      <p className="text-sm text-[#686050]">No matching text in loaded messages.</p>
+                    ) : (
+                      <>
+                        <p className="mb-4 text-sm text-[#686050]">Send a message to start a chat.</p>
+                        <button onClick={() => setMessageInput('Hello!')}
+                          className="rounded-lg bg-[#434237] px-5 py-2 text-sm text-white hover:bg-[#5a594f]">
+                          Write a greeting
+                        </button>
+                      </>
+                    )}
                   </div>
                 )}
               </div>
 
               {/* Message Input */}
-              <div className="p-4 border-t border-gray-800">
-                <div className="flex items-center gap-3">
-                  <button className="p-2 hover:bg-gray-900 rounded-full transition">
-                    <IoImageOutline className="text-xl" />
+              <div className="border-t border-[#d9ccb3] bg-[#faf5ea] p-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <input ref={chatImageInput} type="file" accept="image/png,image/jpeg,image/webp,image/gif" aria-label="Choose Chat image" className="hidden" onChange={sendChatImage} />
+                  <button type="button" aria-label="Add image" title="Add image (not end-to-end encrypted)" disabled={uploadingImage || !selectedConversation} onClick={()=>chatImageInput.current?.click()} className="flex shrink-0 items-center gap-1 rounded-lg p-2 text-xs font-semibold transition hover:bg-white hover:shadow-sm disabled:opacity-40">
+                    <IoImageOutline className="text-lg" />
+                    <span>Add image</span>
                   </button>
                   
                   <input
@@ -1691,38 +1588,29 @@ const ChatPage = () => {
                     onChange={handleTyping}
                     onKeyPress={(e) => e.key === 'Enter' && !e.shiftKey && sendMessage()}
                     placeholder="Message..."
-                    className="flex-1 bg-transparent border border-gray-700 rounded-full px-4 py-2 focus:outline-none text-sm"
+                    className="min-w-[5rem] flex-1 rounded-full border border-[#d9ccb3] bg-white px-4 py-2 text-sm focus:outline-[#8b795f]"
                   />
                   
-                  {messageInput.trim() ? (
-                    <button
-                      onClick={sendMessage}
-                      disabled={sending}
-                      className="text-[#434237] font-semibold text-sm hover:text-[#5a594f] transition disabled:opacity-50"
-                    >
-                      Send
-                    </button>
-                  ) : (
-                    <button className="p-2 hover:bg-gray-900 rounded-full transition">
-                      <IoShareSocialOutline className="text-xl" />
-                    </button>
-                  )}
+                  <button type="button" onClick={sendMessage} disabled={sending || !messageInput.trim()}
+                    className="shrink-0 rounded-xl bg-[#434237] px-3 py-2 text-sm font-semibold text-white hover:bg-[#655b49] disabled:opacity-40">
+                    Send
+                  </button>
                 </div>
               </div>
             </>
           ) : (
             <div className="flex-1 flex items-center justify-center">
               <div className="text-center">
-                <div className="inline-flex items-center justify-center w-24 h-24 border-2 border-white rounded-full mb-6">
+                <div className="mb-4 inline-flex h-16 w-16 items-center justify-center rounded-2xl bg-[#eee3ce]">
                   <IoPaperPlaneOutline className="text-4xl" />
                 </div>
                 <h3 className="text-2xl font-light mb-2">Your messages</h3>
-                <p className="text-gray-400 text-sm mb-6">Send private messages to a friend or group.</p>
+                <p className="text-gray-400 text-sm mb-6">Choose a conversation or find a friend.</p>
                 <button
-                  onClick={() => navigate('/friends')}
+                  onClick={() => navigate('/modattach/friends')}
                   className="px-6 py-2 bg-[#434237] text-white text-sm font-semibold rounded-lg hover:bg-[#5a594f] transition"
                 >
-                  Send message
+                  Find friends
                 </button>
               </div>
             </div>

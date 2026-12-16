@@ -51,6 +51,7 @@ model Cart {
   userId     Int
   state      State      @default(PENDING)
   user       User       @relation(fields: [userId], references: [id])
+  reservationExpiresAt DateTime?
   items      CartItem[]
   couponCode String?
   address    String? // <-- Add this line
@@ -87,6 +88,9 @@ model Comment {
   transactionDetailId Int
   content             String            @db.VarChar(1024)
   rating              Int // 1-5 star rating
+  heightCm            Int?
+  weightKg            Float?
+  photo               String?           @db.MediumText
   isVerifiedPurchase  Boolean           @default(true) // Always true since linked to transaction
   user                User              @relation(fields: [userId], references: [id])
   transactionDetail   TransactionDetail @relation(fields: [transactionDetailId], references: [id])
@@ -102,6 +106,10 @@ model Coupon {
   couponCode   String        @unique
   description  String        @db.VarChar(1024)
   discount     Float
+  discountType String @default("PERCENT") @db.VarChar(16)
+  audience     String @default("PUBLIC") @db.VarChar(16)
+  assignments UserCoupon[]
+  redemptions CouponRedemption[]
   expiryDate   DateTime
   isActive     Boolean       @default(true)
   stock        Int           @default(0) // Number of times this coupon can be used
@@ -111,6 +119,7 @@ model Coupon {
 }
 
 model Clothes {
+  sku         String?    @unique @db.VarChar(80)
   id          Int        @id @default(autoincrement())
   name        String     @unique
   description String     @db.VarChar(1024)
@@ -183,6 +192,8 @@ model User {
   avatarId               Int?              @unique
   avatar                 Image?            @relation(fields: [avatarId], references: [id], name: "UserAvatar")
   managedBranch          Branch?           @relation("BranchManager")
+  couponAssignments      UserCoupon[]
+  couponRedemptions      CouponRedemption[]
   carts                  Cart[]
   comments               Comment[]
   shippings              Shipping[]
@@ -277,6 +288,7 @@ enum InventorySource {
 }
 
 model Shipping {
+  receiptConfirmedAt DateTime? // Owner confirmed receipt (and COD payment); never backfilled from Admin status.
   id                  Int               @id @default(autoincrement())
   address             String            @db.VarChar(1024)
   userId              Int
@@ -291,8 +303,48 @@ model Shipping {
   updatedAt           DateTime          @updatedAt
 }
 
+// Persistent sandbox receipts. Existing local VnpayPayment data is preserved.
+model VnpayPayment {
+  reservationVersion Int @default(0)
+  txnRef               String   @id @db.VarChar(100)
+  cartId               Int
+  userId               Int
+  amount               Int
+  pointsUsed           Int      @default(0)
+  couponCode           String   @default("") @db.VarChar(191)
+  address              String   @db.VarChar(1024)
+  cartFingerprint      String   @db.VarChar(64)
+  status               String   @default("PENDING") @db.VarChar(24)
+  expiresAt            DateTime
+  transactionId        Int?     @unique
+  gatewayTransactionNo String?  @db.VarChar(100)
+  responseCode         String?  @db.VarChar(2)
+  reviewReason         String?  @db.VarChar(255)
+  itemsSnapshot        Json?
+  returnReceipt        Json?
+  confirmationSource   String?  @db.VarChar(24)
+  lastCheckedAt        DateTime?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  @@index([cartId])
+  @@index([userId])
+}
+
 model Transaction {
+  fulfillmentPolicyVersion Int @default(0)
+  paymentStatus String @default("UNKNOWN") @db.VarChar(24)
+  paidAt DateTime?
+  pickupDeadline DateTime?
+  cancellationRequestedAt DateTime?
+  cancellationReason String? @db.VarChar(1024)
+  cancellationSettlementPending Boolean @default(false)
+  @@index([pickupDeadline])
+
   id                 Int                 @id @default(autoincrement())
+  subtotal           Int?
+  voucherDiscount    Int?
+  pointsUsed         Int @default(0)
   amount             Float
   method             String
   userId             Int
@@ -317,6 +369,12 @@ enum State {
   PENDING
   SHIPPING
   COMPLETE
+  PREPARING
+  AWAITING_PICKUP
+  CANCELLATION_REQUESTED
+  CANCELLED
+  UNSUPPORTED
+  CLOSING_PICKUP
 }
 
 enum Type {
@@ -331,6 +389,9 @@ model TransactionDetail {
   sizeId           Int
   quantity         Int
   price            Float
+  refundCash Int?
+  refundUsedPoints Int?
+  refundVoucher Int?
   refundedQuantity Int         @default(0)
   transaction      Transaction @relation(fields: [transactionId], references: [id])
   clothes          Clothes     @relation(fields: [clothesId], references: [id])
@@ -390,6 +451,14 @@ model PointHistory {
 }
 
 model Refund {
+  groupKey String? @db.VarChar(80)
+  usedPointsReturned Int @default(0)
+  earnedPointsReversed Int @default(0)
+  requestedAt DateTime @default(now())
+  approvedAt DateTime?
+  completedAt DateTime?
+  returnReceivedAt DateTime?
+  @@index([groupKey])
   id                  Int               @id @default(autoincrement())
   userId              Int
   transactionDetailId Int
@@ -481,9 +550,14 @@ enum PointType {
   RETURNED_REFUND // Points returned from refund
   SPENT_PURCHASE // Points spent on purchase (for future use)
   ADMIN_ADJUSTMENT // Manual adjustment by admin
+  C2C_HOLD
+  C2C_RELEASE
+  C2C_REFUND
 }
 
 enum RefundStatus {
+  REQUESTED
+  AWAITING_APPROVAL
   PENDING
   APPROVED
   REJECTED
@@ -563,6 +637,9 @@ model C2CListing {
   createdAt       DateTime            @default(now())
   updatedAt       DateTime            @updatedAt
   
+  inventoryOriginId Int?
+  pointsPrice Boolean @default(false)
+
   // Relations
   seller          User                @relation("SellerListings", fields: [sellerId], references: [id], onDelete: Cascade)
   clothes         Clothes             @relation(fields: [clothesId], references: [id])
@@ -627,6 +704,7 @@ model C2CTrade {
   resolutionNote        String?           @db.Text
   
   // Cancellation
+  reservationExpiresAt DateTime?
   cancelledAt           DateTime?
   cancelReason          String?           @db.Text
   
@@ -645,6 +723,7 @@ model C2CTrade {
   @@index([sellerId])
   @@index([status])
   @@index([autoCompleteAt])
+  @@index([status, reservationExpiresAt])
   @@index([createdAt])
 }
 
@@ -772,4 +851,49 @@ enum TradeMessageType {
 enum ReviewRole {
   BUYER
   SELLER
+}
+
+
+// One grant and one lifetime redemption per user/code. Released attempts never reset USED.
+model UserCoupon {
+  id Int @id @default(autoincrement())
+  userId Int
+  couponId Int
+  grantedUses Int @default(1)
+  createdAt DateTime @default(now())
+  user User @relation(fields: [userId], references: [id])
+  coupon Coupon @relation(fields: [couponId], references: [id])
+  @@unique([userId, couponId])
+}
+model CouponRedemption {
+  id Int @id @default(autoincrement())
+  userId Int
+  couponId Int
+  status String @db.VarChar(16)
+  paymentRef String? @unique @db.VarChar(100)
+  transactionId Int? @unique
+  subtotal Int
+  discountAmount Int
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  user User @relation(fields: [userId], references: [id])
+  coupon Coupon @relation(fields: [couponId], references: [id])
+  @@unique([userId, couponId])
+  @@index([status, expiresAt])
+}
+// Logical reservations: physical Stock/Size are decremented only when an order commits.
+model StockReservation {
+  id Int @id @default(autoincrement())
+  cartId Int
+  cartItemId Int
+  stockId Int
+  sizeId Int
+  quantity Int
+  status String @default("ACTIVE") @db.VarChar(16)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  @@index([stockId, status])
+  @@index([cartId, status])
+  @@index([status, expiresAt])
 }

@@ -1,3 +1,4 @@
+import { deliveryView, formatOrderCode } from '../services/fulfillmentPolicy.services';
 import { Request, Response } from "express";
 import { prisma } from "..";
 
@@ -31,7 +32,7 @@ export const getOrderListForAdmin = async (req: Request, res: Response) => {
         user: true,
         transactionDetails: {
           include: {
-            shipping: true,
+            shipping: { include: { branch: { select: { name:true } } } },
             clothes: true,
             size: true,
             refunds: {
@@ -43,23 +44,11 @@ export const getOrderListForAdmin = async (req: Request, res: Response) => {
       orderBy: { createdAt: "desc" },
     });
 
-    // Helper to format date and time
+    // Keep the machine-readable timestamp intact; format display time explicitly in GMT+7.
     function formatDateTime(date: Date) {
-      const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-      const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-      const d = new Date(date);
-      const dayOfWeek = days[d.getDay()];
-      const day = d.getDate();
-      const month = months[d.getMonth()];
-      let hour = d.getHours();
-      const minute = d.getMinutes().toString().padStart(2, '0');
-      const ampm = hour >= 12 ? 'pm' : 'am';
-      hour = hour % 12;
-      if (hour === 0) hour = 12;
-      return {
-        date: `${dayOfWeek}, ${day} ${month}`,
-        time: `${hour}:${minute} ${ampm}`
-      };
+      return { time: new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Asia/Ho_Chi_Minh', hour: 'numeric', minute: '2-digit'
+      }).format(date) };
     }
 
     // Format price
@@ -70,7 +59,7 @@ export const getOrderListForAdmin = async (req: Request, res: Response) => {
     // Filter and format for admin table
     const result = transactions
       .map((t) => {
-        const { date, time } = formatDateTime(t.createdAt);
+        const { time } = formatDateTime(t.createdAt);
         
         // Map transaction details with shipping state and refund information
         const items = t.transactionDetails.map(td => {
@@ -97,9 +86,12 @@ export const getOrderListForAdmin = async (req: Request, res: Response) => {
             refundStatus: refundStatus,
             latestRefundReason: latestRefund?.reason || null,
             latestRefundAdminNote: latestRefund?.adminNote || null,
-            state: itemState,
+            ...deliveryView(t, td.shipping),
+            deliveryType: td.shipping?.type,
             shippingAddress: td.shipping?.address || 'N/A',
-            branchId: td.shipping?.branchId || null
+            branchName: td.shipping?.branch?.name || null,
+            branchId: td.shipping?.branchId || null,
+            activityAt: td.shipping?.updatedAt || t.updatedAt
           };
         });
 
@@ -122,14 +114,16 @@ export const getOrderListForAdmin = async (req: Request, res: Response) => {
         }
 
         return {
-          orderId: `#${t.id}`,
+          orderId: formatOrderCode(t.id),
           customerName: t.user?.name || "Unknown",
           customerEmail: t.user?.email || "N/A",
           detail,
           items: filteredItems,
-          date,
+          date: t.createdAt.toISOString(),
           time,
           price: formatPrice(t.amount),
+          paymentStatus: t.paymentStatus,
+          pickupDeadline:t.pickupDeadline,
           method: t.method
         };
       })

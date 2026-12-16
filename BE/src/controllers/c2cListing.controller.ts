@@ -1,8 +1,9 @@
+import { listingBlockReason } from '../services/c2cEligibility.services';
 import { Request, Response } from 'express';
 import { c2cListingService } from '../services/c2cListing.services';
 import { ClothesCondition, ListingStatus } from '@prisma/client';
 import { uploadToFirebase } from '../services/upload.services';
-import { checkInventory, removeFromInventory } from '../services/inventory.services';
+import { checkInventory } from '../services/inventory.services';
 import { prisma } from '..';
 
 export const c2cListingController = {
@@ -20,12 +21,18 @@ export const c2cListingController = {
       const {
         clothesId,
         sizeId,
+        inventoryId,
         condition,
         description,
         price
       } = req.body;
 
       // Validation
+      if (![clothesId, sizeId, ...(inventoryId == null ? [] : [inventoryId])]
+        .every((id) => Number.isSafeInteger(Number(id)) && Number(id) > 0)) {
+        return res.status(400).json({ message: 'Choose an owned item and its size.' });
+      }
+
       if (!clothesId || !condition || !description || !price) {
         return res.status(400).json({
           message: 'Missing required fields: clothesId, condition, description, price'
@@ -38,8 +45,8 @@ export const c2cListingController = {
         });
       }
 
-      if (price <= 0) {
-        return res.status(400).json({ message: 'Price must be greater than 0' });
+      if (!Number.isSafeInteger(Number(price)) || Number(price) <= 0) {
+        return res.status(400).json({ message: 'Enter a positive whole number of Points' });
       }
 
       // Handle image uploads (upload.array puts files directly in req.files as array)
@@ -65,6 +72,11 @@ export const c2cListingController = {
         });
       }
 
+      const maxPoints = Math.floor(clothes.price * 7 / 10);
+      if (Number(price) > maxPoints || Number(price) > 99_999_999) {
+        return res.status(400).json({ message: `Maximum resale price: ${Math.min(maxPoints, 99_999_999)} Points.` });
+      }
+
       if (sizeId) {
         const validSize = clothes.sizes.find(s => s.id === Number(sizeId));
         if (!validSize) {
@@ -86,24 +98,53 @@ export const c2cListingController = {
         });
       }
 
-      // Transaction: Upload images, create listing, and lock inventory
+      // Check before uploading photos; the same rule is checked again in the DB transaction below.
+      const candidate = await prisma.inventory.findFirst({
+        where: { userId, clothesId: Number(clothesId), sizeId: Number(sizeId),
+          id: inventoryId == null ? undefined : Number(inventoryId), quantity: { gt: 0 } },
+        orderBy: [{ acquiredAt: 'asc' }, { id: 'asc' }]
+      });
+      if (!candidate) return res.status(400).json({ message: 'This item is no longer available in your inventory.' });
+      const blockReason = await listingBlockReason(prisma, candidate);
+      if (blockReason) return res.status(400).json({ message: blockReason });
+
+      const uploadedImages = await Promise.all(
+        files.map(async (file: Express.Multer.File, index: number) => {
+          const imageName = Date.now() + "_" + file.originalname;
+          const imageUrl = await uploadToFirebase({ ...file, originalname: imageName });
+          return {
+            url: imageUrl,
+            order: index
+          };
+        })
+      );
+
       const result = await prisma.$transaction(async (tx) => {
-        // Upload all images to Firebase
-        const uploadedImages = await Promise.all(
-          files.map(async (file: Express.Multer.File, index: number) => {
-            const imageName = Date.now() + "_" + file.originalname;
-            const imageUrl = await uploadToFirebase({ ...file, originalname: imageName });
-            return {
-              url: imageUrl,
-              order: index
-            };
-          })
-        );
+        const origin = await tx.inventory.findFirst({
+          where: {
+            userId, clothesId: Number(clothesId), sizeId: Number(sizeId),
+            id: candidate.id,
+            quantity: { gt: 0 }
+          },
+          orderBy: [{ acquiredAt: 'asc' }, { id: 'asc' }]
+        });
+        if (!origin) throw new Error('This item is no longer available in your inventory.');
+
+        const reason = await listingBlockReason(tx, origin);
+        if (reason) throw new Error(reason);
+
+        const reserved = await tx.inventory.updateMany({
+          where: { id: origin.id, quantity: { gt: 0 } },
+          data: { quantity: { decrement: 1 } }
+        });
+        if (reserved.count !== 1) throw new Error('This item is no longer available in your inventory.');
 
         // Create listing directly with tx
         const listing = await tx.c2CListing.create({
           data: {
             sellerId: userId,
+            inventoryOriginId: origin.id,
+            pointsPrice: true,
             clothesId: Number(clothesId),
             sizeId: sizeId ? Number(sizeId) : undefined,
             condition,
@@ -125,11 +166,8 @@ export const c2cListingController = {
           }
         });
 
-        // Remove item from seller's inventory (lock it for this listing)
-        await removeFromInventory(userId, Number(clothesId), Number(sizeId), 1);
-
         return listing;
-      });
+      }, { isolationLevel: 'Serializable' });
 
       return res.status(201).json({
         message: 'Listing created successfully',
@@ -172,6 +210,8 @@ export const c2cListingController = {
   async searchListings(req: Request, res: Response) {
     try {
       const {
+        search,
+        sortBy,
         typeId,
         sizeId,
         condition,
@@ -184,6 +224,8 @@ export const c2cListingController = {
       } = req.query;
 
       const result = await c2cListingService.searchListings({
+        search: typeof search === 'string' ? search : undefined,
+        sortBy: typeof sortBy === 'string' ? sortBy : undefined,
         typeId: typeId ? Number(typeId) : undefined,
         sizeId: sizeId ? Number(sizeId) : undefined,
         condition: condition as ClothesCondition,

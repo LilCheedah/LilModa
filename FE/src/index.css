@@ -1,3 +1,4 @@
+@import url("https://fonts.googleapis.com/css2?family=Sedgwick+Ave+Display&display=swap");
 @import url("https://fonts.googleapis.com/css2?family=Dancing+Script:wght@400..700&display=swap");
 @import url("https://fonts.googleapis.com/css2?family=Josefin+Sans:ital,wght@0,100..700;1,100..700&display=swap");
 @import url('https://fonts.googleapis.com/css2?family=Kaisei+Decol:wght@400;700&display=swap');
@@ -186,4 +187,321 @@ input:-webkit-autofill:focus {
 .animate-scroll-up:hover,
 .animate-scroll-down-slow:hover {
   animation-play-state: paused;
+}
+
+/* Order pages: enlarge typography by 20% without scaling controls or geometry. */
+.order-text-scale { font-size: 19.2px; line-height: 1.5; }
+.order-text-scale .text-xs { font-size: 14.4px; }
+.order-text-scale .text-sm { font-size: 16.8px; }
+.order-text-scale .text-base { font-size: 19.2px; }
+.order-text-scale .text-lg { font-size: 21.6px; }
+.order-text-scale .text-xl { font-size: 24px; }
+.order-text-scale .text-2xl { font-size: 28.8px; }
+
+/* Shared fixed account rail: 60% of the former 1/12 viewport width. */
+.account-shell { --rail-width: max(64px, 5vw); padding-left: calc(var(--rail-width) + 32px); }
+.account-rail { position: fixed; left: 16px; top: 24px; bottom: 24px; width: max(64px, 5vw); background: #bfaf92; border-radius: 24px; display: flex; flex-direction: column; align-items: center; z-index: 40; }
+.account-brand { width: 100%; text-align: center; padding: 24px 2px; color: #000; font-size: 26px; border-bottom: 2px solid #efe5d6; flex-shrink: 0; }
+.account-rail nav { width: 100%; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; align-items: center; gap: clamp(12px, 3.2vh, 36px); padding-top: 28px; }
+.account-rail-link { flex-shrink: 0; }
+.account-rail-social { display: grid; justify-items: center; gap: clamp(12px, 3.2vh, 36px); width: 72%; border-top: 1px solid #efe5d6; padding: clamp(12px, 3.2vh, 36px) 0 12px; }
+.account-rail-link { display: grid; place-items: center; border-radius: 14px; width: 48px; height: 48px; transition: background .15s; }
+.account-rail-link svg { stroke-width: 1.7; transition: stroke-width .15s; }
+.account-rail-link:hover svg, .account-rail-link:focus-visible svg { stroke-width: 3; }
+.account-rail-link:hover, .account-rail-link.is-active { background: #efe5d680; }
+.account-home > header { left: calc(max(64px, 5vw) + 32px); right: 0; width: auto; }
+.profile-page { height: 100dvh; min-height: 0; padding-top: 24px; padding-right: 24px; padding-bottom: 24px; overflow: hidden; }
+.profile-dashboard { height: 100%; display: grid; grid-template-rows: minmax(0, 2fr) minmax(0, 3fr); gap: 24px; }
+.profile-top-grid, .profile-bottom-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 24px; min-height: 0; }
+.profile-card-body { padding: clamp(12px, 2vh, 24px); min-width: 0; }
+.profile-card-body p { overflow-wrap: anywhere; }
+.profile-card-body .mt-6 { margin-top: 16px; }
+.profile-card-body .space-y-6 > :not([hidden]) ~ :not([hidden]) { margin-top: 14px; }
+.dashboard-scroll { overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; scrollbar-color: #9b9487 #ffffff40; scrollbar-gutter: stable; }
+.dashboard-scroll::-webkit-scrollbar { width: 8px; }
+.dashboard-scroll::-webkit-scrollbar-track { border-radius: 999px; background: #ffffff40; }
+.dashboard-scroll::-webkit-scrollbar-thumb { border-radius: 999px; background: #9b9487; }
+.dashboard-scroll::-webkit-scrollbar-thumb:hover { background: #80796d; }
+.history-order-grid { display: grid; grid-template-columns: 90px minmax(220px, 1fr) 190px 130px 190px; gap: 20px; align-items: center; min-width: 960px; padding-left: 24px; padding-right: 24px; }
+@media (max-height: 800px) { .profile-dashboard { gap: 16px; } .profile-page { padding-top: 16px; padding-bottom: 16px; } .profile-card-body .mt-4 { margin-top: 10px; } .profile-card-body .mt-6 { margin-top: 10px; } .profile-card-body .space-y-6 > :not([hidden]) ~ :not([hidden]) { margin-top: 8px; } .profile-card-body .pt-4 { padding-top: 8px; } }
+
+/* Settings: navigation typography +30%, content typography +40%. */
+.settings-page { height: 100dvh; padding-top: 24px; padding-bottom: 24px; padding-right: 16px; }
+.settings-card { position: relative; z-index: 10; display: flex; min-width: 0; height: 100%; background: #bfaf92; color: #171812; border-radius: 24px; overflow: hidden; }
+.settings-navigation { flex: 0 0 27%; min-width: 280px; padding: 24px; font-size: 20.8px; }
+.settings-navigation h1 { display: flex; align-items: center; gap: 12px; font-size: 39px; font-weight: 600; margin-bottom: 28px; }
+.settings-navigation nav button { display: flex; align-items: center; gap: 12px; width: 100%; padding: 16px; margin-bottom: 12px; border-radius: 10px; text-align: left; }
+.settings-navigation nav svg { flex-shrink: 0; }
+.settings-navigation nav button:hover { background: #e4dac7; }
+.settings-navigation nav button.active { background: #f8f4ec; font-weight: 600; }
+.settings-content { flex: 1; min-width: 0; overflow-y: auto; padding: 24px; font-size: 22.4px; }
+.settings-panel { width: 100%; max-width: 1200px; }
+.settings-panel h2 { font-size: 42px; }
+.settings-panel .text-sm { font-size: 19.6px; }
+.settings-panel .text-xs { font-size: 16.8px; }
+.settings-panel input { width: min(100%, 900px); color: #353a35; border-bottom-color: #827c6c; }
+.settings-panel input:focus { border-bottom-color: #514787; outline: 2px solid #51478755; outline-offset: 2px; }
+.settings-actions { display: flex; gap: 32px; flex-wrap: wrap; padding-top: 16px; }
+.settings-save, .settings-reset { min-width: 240px; max-width: 100%; padding: 12px 24px; border-radius: 8px; color: #fff; font-weight: 600; }
+.settings-save { background: #345a46; }
+.settings-save:hover:not(:disabled) { background: #284736; }
+.settings-reset { background: #823e3e; }
+.settings-reset:hover:not(:disabled) { background: #6c3030; }
+.settings-save:disabled, .settings-reset:disabled { background: #81847b; color: #f4f2ec; cursor: not-allowed; }
+.settings-page button:focus-visible, .settings-page select:focus-visible { outline: 3px solid #514787; outline-offset: 3px; }
+.settings-faq .faq-question { background: #434438; color: #faf5e9; gap: 20px; }
+.settings-faq .faq-question:hover { background: #535447; }
+.settings-faq .faq-answer { background: #f0e7d7; color: #34362e; border-top: 1px solid #a79a80; line-height: 1.6; }
+.regional-options { display: grid; gap: 20px; }
+.regional-options section { background: #e4dac7; border-radius: 14px; padding: 22px; }
+.regional-options h3 { display: flex; align-items: center; gap: 12px; font-weight: 600; margin-bottom: 16px; }
+.regional-options label { display: block; margin-bottom: 8px; }
+.regional-options select { background: #faf5eb; border: 1px solid #a49984; border-radius: 8px; padding: 10px 14px; width: min(100%, 560px); }
+.regional-options p { margin-top: 12px; font-size: 19.6px; color: #55594f; }
+.regional-options dl > div { display: flex; gap: 24px; justify-content: space-between; margin-top: 8px; flex-wrap: wrap; }
+.regional-options dd { font-weight: 600; }
+@media (max-width: 1000px) { .settings-navigation { min-width: 230px; padding: 18px; } .settings-content { padding: 20px; } }
+@media (max-width: 700px) { .settings-card { flex-direction: column; overflow-y: auto; } .settings-navigation { flex-basis: auto; min-width: 0; } .settings-navigation nav { display: grid; grid-template-columns: 1fr 1fr; } .settings-navigation nav button { padding: 10px; font-size: 18px; } .settings-navigation h1 { font-size: 32px; margin-bottom: 16px; } .settings-content { flex: none; overflow: visible; font-size: 20px; } .settings-panel h2 { font-size: 32px; } }
+
+/* Fit the profile summary inside the 40% top row without a page scrollbar. */
+.profile-card-body { padding: 12px 18px; }
+.profile-card-body img { width: 52px; height: 52px; }
+.profile-card-body .mt-4 { margin-top: 6px; }
+.profile-card-body .mt-2 { margin-top: 4px; }
+.profile-card-body .mt-6 { margin-top: 6px; }
+.profile-card-body .space-y-6 > :not([hidden]) ~ :not([hidden]) { margin-top: 4px; }
+.profile-card > button { flex-shrink: 0; height: 44px; }
+
+.regional-options time { font-variant-numeric: tabular-nums; }
+
+/* Keep transaction page chrome fixed; scroll only its history panel. */
+.transaction-page { height: 100dvh; min-height: 0; overflow: hidden; }
+.transaction-content { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.transaction-heading { flex-shrink: 0; }
+.transaction-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.transaction-scroll > .history-order-grid { position: sticky; top: 0; z-index: 1; }
+.order-text-scale .current-item-row.text-sm { font-size: 18.48px; }
+
+/* Responsive account surfaces use available CSS pixels, including browser zoom. */
+/* Increase each card by 10% from its previous size (90% of the original).
+   The extra gap term keeps the current gaps and the 2:3 split unchanged. */
+.profile-dashboard {
+  --previous-profile-gap: clamp(27.6px, 2.645vw, 46px);
+  width: calc(99% + 0.21 * var(--previous-profile-gap));
+  height: calc(99% + 0.21 * var(--previous-profile-gap));
+  margin-inline: auto;
+}
+.profile-dashboard, .profile-top-grid, .profile-bottom-grid { gap: calc(1.2 * var(--previous-profile-gap)); }
+.profile-card > button { flex-shrink: 0; }
+.profile-top-grid > *, .profile-bottom-grid > * { min-width: 0; }
+.profile-card { overflow: hidden; }
+.profile-card-body { flex: 1; min-height: 0; }
+.profile-card-body > .flex { flex-wrap: wrap; gap: 4px; }
+.profile-card-body h2 { overflow-wrap: anywhere; }
+.profile-card-body .space-y-6 p { line-height: 1.35; }
+.profile-load-warning { font-size: 14px; color: #713c32; }
+.current-item-row { grid-template-columns: 54px minmax(0, 1fr) auto !important; }
+.current-item-name { overflow-wrap: anywhere; }
+.current-item-price { grid-column: 3; grid-row: 1 / span 2; white-space: nowrap; }
+.current-item-date { grid-column: 2; font-size: .9em; }
+.current-item-id { grid-column: 1; grid-row: 1 / span 2; }
+.profile-bottom-grid h3, .profile-top-grid h2 { line-height: 1.3; }
+.profile-bottom-grid > section > div:first-child { flex-wrap: wrap; gap: 8px; }
+.profile-bottom-grid table { table-layout: auto; }
+.profile-bottom-grid td, .profile-bottom-grid th { padding: 12px clamp(6px, .8vw, 16px); }
+.profile-bottom-grid td:last-child { white-space: normal; overflow-wrap: anywhere; }
+.settings-navigation, .settings-content { align-self: stretch; height: 100%; min-height: 0; }
+.settings-navigation { overflow-y: auto; }
+.settings-content h2 { line-height: 1.25; }
+.settings-panel > .mb-8 > .flex { flex-wrap: wrap; gap: 16px; }
+.transaction-content { font-size: 23.04px; line-height: 1.5; }
+.transaction-content .text-xs { font-size: 17.28px; }
+.transaction-content .text-sm { font-size: 20.16px; }
+.transaction-content .text-base { font-size: 23.04px; }
+.transaction-content .text-lg { font-size: 25.92px; }
+.transaction-content .text-2xl { font-size: 34.56px; }
+.transaction-content .history-order-grid { grid-template-columns: 100px minmax(250px, 1fr) 220px 185px 220px; min-width: 1100px; line-height: 1.4; }
+.transaction-scroll > div:has(> [role="button"]), .transaction-scroll > div:has(> div > [role="button"]) { padding: 12px; }
+.transaction-scroll [role="button"].history-order-grid { margin-bottom: 14px; border-radius: 12px; background: #d1c4ac; padding-top: 22px; padding-bottom: 22px; }
+@media (max-height: 850px) and (min-width: 1000px) {
+  .profile-page { font-size: clamp(14px, 2.2vh, 18px); }
+  .profile-page .text-base { font-size: inherit; }
+  .profile-card-body { padding: 8px 14px; }
+  .profile-card-body img { width: 36px; height: 36px; }
+  .profile-card-body h2, .profile-card-body h3 { font-size: 1.2em; }
+  .profile-card-body .mt-4, .profile-card-body .mt-6 { margin-top: 4px; }
+  .profile-card-body .space-y-6 > :not([hidden]) ~ :not([hidden]) { margin-top: 2px; }
+  .profile-card > button { font-size: 20px; height: 36px; }
+}
+@media (max-width: 1100px) {
+  .current-item-row { grid-template-columns: 44px minmax(0, 1fr) !important; padding: 12px; }
+  .current-item-price { grid-column: 2; grid-row: 3; }
+  .settings-navigation { min-width: 210px; flex-basis: 30%; padding: 16px; }
+  .settings-navigation h1 { font-size: 30px; }
+  .settings-navigation h1 svg { width: 36px; }
+  .settings-content { padding: 16px; }
+  .settings-save, .settings-reset { min-width: min(180px, 100%); }
+}
+@media (max-width: 999px), (max-height: 620px) {
+  .profile-dashboard { min-height: 800px; }
+  .profile-page { overflow-y: auto; }
+  .profile-card-body { font-size: 16px; }
+  .profile-card-body h2, .profile-card-body h3 { font-size: 20px; }
+  .profile-card-body .text-base { font-size: 16px; }
+}
+@media (max-width: 700px) {
+  .account-shell { --rail-width: 52px; padding-left: 72px; }
+  .account-rail { width: 52px; left: 8px; }
+  .account-brand { font-size: 21px; }
+  .account-rail-link { width: 40px; height: 44px; }
+  .profile-page { padding-right: 12px; }
+  .profile-dashboard { width: 100%; height: auto; min-height: 0; display: flex; flex-direction: column; }
+  .profile-top-grid, .profile-bottom-grid { grid-template-columns: minmax(0, 1fr); }
+  .profile-top-grid > *, .profile-bottom-grid > * { min-height: 300px; }
+  .profile-card { min-height: 340px; }
+  .profile-top-grid > :last-child, .profile-bottom-grid > * { height: 360px; }
+  .profile-card-body h2 { font-size: 22px; }
+  .settings-card { flex-direction: column; }
+  .settings-navigation { height: auto; flex-shrink: 0; overflow: visible; }
+  .settings-navigation nav { display: grid; grid-template-columns: minmax(0,1fr); }
+  .settings-content { min-height: 180px; overflow-y: auto; flex: 1; }
+  .settings-content h2 { font-size: 28px; }
+  .settings-content, .settings-panel .text-sm { font-size: 18px; }
+  .settings-actions { gap: 12px; }
+  .settings-save, .settings-reset { width: 100%; min-width: 0; }
+  .transaction-heading { flex-wrap: wrap; gap: 12px; }
+  .transaction-content { padding-right: 12px; }
+  .transaction-content h2.text-2xl { font-size: 28px; }
+  .transaction-content { font-size: 20px; }
+  .regional-options section { padding: 14px; }
+  .regional-options dd { overflow-wrap: anywhere; }
+}
+@media (max-width: 400px) {
+  .current-item-price { white-space: normal; overflow-wrap: anywhere; }
+  .current-item-row { grid-template-columns: 36px minmax(0, 1fr) !important; gap: 8px; }
+}
+
+.transaction-scroll [role="button"].history-order-grid:hover,
+.transaction-scroll [role="button"].history-order-grid:focus-visible { background: #f5f1e8; }
+
+/* Refund history shares the Orders palette and internal scrolling. */
+.history-refund-grid { display:grid; grid-template-columns:145px minmax(230px,1fr) 115px 190px 190px 220px; gap:24px; align-items:center; min-width:1260px; padding:18px 24px; line-height:1.4; }
+.transaction-scroll > .history-refund-grid { position:sticky; top:0; z-index:1; }
+.history-refund-row { margin-bottom:14px; border-radius:12px; background:#d1c4ac; padding-top:22px; padding-bottom:22px; transition:background .15s; }
+.history-refund-row:hover { background:#f5f1e8; }
+
+.transaction-scroll > .history-refund-grid > div { white-space:nowrap; }
+
+/* Scale the community UI without affecting retail or the browser viewport. */
+.modattach-scale {
+  --modattach-scale: 1.2;
+  --modattach-viewport: calc(100dvh / var(--modattach-scale));
+  zoom: var(--modattach-scale);
+  font-family: "Josefin Sans", sans-serif;
+}
+
+.modattach-scale > :is(.h-screen, .h-dvh) { height: var(--modattach-viewport); }
+.modattach-scale > .min-h-screen { min-height: var(--modattach-viewport); }
+.modattach-scale .modattach-chat-list { max-height: calc(var(--modattach-viewport) * .4); }
+@media (min-width: 900px) {
+  .modattach-scale .modattach-chat-list { max-height: none; }
+}
+
+.modattach-wordmark {
+  font-family: "Stussy Graffiti Script", "Sedgwick Ave Display", "Dancing Script", cursive;
+  font-weight: 400;
+}
+
+.modattach-hero {
+  isolation: isolate;
+  position: relative;
+  overflow: hidden;
+}
+
+.modattach-hero::before,
+.modattach-hero::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+}
+
+.modattach-hero::before {
+  inset: 0 0 0 55%;
+  background: radial-gradient(circle, #bfaf92 1px, transparent 1.5px) 0 0 / 12px 12px;
+  mask-image: linear-gradient(to right, transparent, black);
+  opacity: .55;
+}
+
+.modattach-hero::after {
+  width: 16rem;
+  aspect-ratio: 1;
+  right: -4rem;
+  top: -8rem;
+  border: 2px dashed #bfaf92;
+  border-radius: 50%;
+  box-shadow: 0 0 0 18px #eee3ce;
+}
+
+.modattach-intro { container-type: inline-size; }
+.modattach-intro-title {
+  font-size: clamp(1rem, 13cqi, 6.5rem);
+  overflow-wrap: anywhere;
+}
+.modattach-stitch-dots {
+  background: radial-gradient(circle, currentColor 1px, transparent 1.5px) 0 0 / 10px 10px;
+}
+
+.moda-wordmark {
+  font-family: "Sedgwick Ave Display", cursive;
+  font-weight: 400;
+}
+
+/* Wordmarks on navigation links use a heavier face than the Moda logo. */
+a.moda-wordmark.font-bold {
+  font-weight: 700;
+}
+
+.animate-scroll-up-slow {
+  animation: scroll-up 35s linear infinite;
+}
+
+.animate-scroll-up-slow:hover {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fitroom-hero-strip {
+    animation: none;
+  }
+}
+
+/* Shared light form treatment; the surrounding Moda illustrations stay intact. */
+.auth-entry-card {
+  color: #000;
+  background: #eee3ce;
+}
+.auth-entry-meta { font-size: 14.3px; }
+.auth-entry-label { font-size: 15.4px; }
+.auth-entry-field {
+  width: 100%;
+  color: #000;
+  caret-color: #000;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid #43423780;
+  font-size: 17.6px;
+  line-height: 1.5;
+  color-scheme: light;
+}
+.auth-entry-field-roomy { padding-block: 8.8px; }
+.auth-entry-field::placeholder { color: #51493c; opacity: 1; }
+.auth-entry-field:focus-visible { outline: 2px solid #65543f; outline-offset: 2px; }
+.auth-entry-field:-webkit-autofill {
+  -webkit-text-fill-color: #000;
+  box-shadow: inset 0 0 0 1000px #eee3ce;
+}
+.auth-entry-error { color: #8a2929; }
+@media (min-width: 768px) {
+  .auth-entry-meta { font-size: 15.4px; }
 }

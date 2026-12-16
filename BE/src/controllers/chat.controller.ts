@@ -1,3 +1,4 @@
+import { uploadToFirebase } from '../services/upload.services';
 import { Request, Response } from 'express';
 import { prisma } from '..';
 import { io } from '../index';
@@ -264,6 +265,7 @@ export const sendMessage = async (req: Request, res: Response) => {
   if (!conversationId) return res.status(400).json({ message: "conversationId is required" });
   
   // Validate message content based on type and encryption
+  if(messageType==='TEXT' && (isEncrypted!==true || typeof aesKey!=='string' || !aesKey.startsWith('rsa:') || !encryptedAESKey || !iv || !encryptedContent)) return res.status(400).json({message:'Encrypted text with keys wrapped for both participants is required'});
   if (messageType === 'TEXT' && !content && !encryptedContent) {
     return res.status(400).json({ message: "content or encryptedContent is required for text messages" });
   }
@@ -486,10 +488,13 @@ export const shareProduct = async (req: Request, res: Response) => {
   const { conversationId, productId, message: customMessage } = req.body;
   
   if (!req.user) return res.status(401).json({ message: "User not authenticated" });
-  if (!conversationId || !productId) {
+  if (!Number.isSafeInteger(conversationId) || conversationId <= 0 || !Number.isSafeInteger(productId) || productId <= 0) {
     return res.status(400).json({ message: "conversationId and productId are required" });
   }
   
+  const note = typeof customMessage === 'string' ? customMessage.trim() : '';
+  if (note.length > 500) return res.status(400).json({ message: "Product note is limited to 500 characters" });
+
   try {
     // Verify product exists
     const product = await prisma.clothes.findUnique({
@@ -514,17 +519,7 @@ export const shareProduct = async (req: Request, res: Response) => {
       return res.status(403).json({ message: "Not authorized" });
     }
     
-    // Create message with product (encode to binary)
-    const message = await prisma.message.create({
-      data: {
-        conversationId,
-        senderId: req.user.id,
-        content: stringToBinary(customMessage || `Check out this product: ${product.name}`),
-        messageType: 'PRODUCT',
-        productId,
-        isEncrypted: false // Product shares are never encrypted
-      },
-      include: {
+    const include = {
         sender: {
           select: { 
             id: true, 
@@ -545,38 +540,33 @@ export const shareProduct = async (req: Request, res: Response) => {
             }
           }
         }
-      }
+      };
+    // Legacy shares stored the note on the card; new shares save both records atomically before emitting events.
+    const [card, noteMessage] = await prisma.$transaction(async tx => {
+      const shared = { conversationId, senderId: req.user!.id, messageType: 'PRODUCT' as const, isEncrypted: false };
+      const card = await tx.message.create({
+        data: { ...shared, productId },
+        include,
+      });
+      const noteMessage = note ? await tx.message.create({
+        data: { ...shared, content: stringToBinary(note) },
+        include,
+      }) : null;
+      await tx.conversation.update({ where: { id: conversationId }, data: { updatedAt: new Date() } });
+      return [card, noteMessage] as const;
     });
-    
-    // Update conversation timestamp
-    await prisma.conversation.update({
-      where: { id: conversationId },
-      data: { updatedAt: new Date() }
-    });
-    
-    // Emit socket event to both users in the conversation
+
     const receiverId = conversation.user1Id === req.user.id ? conversation.user2Id : conversation.user1Id;
-    
-    // Decode binary content for transmission
-    const messageData = {
+    const messages = (noteMessage ? [card, noteMessage] : [card]).map(message => ({
       ...message,
       content: message.content ? binaryToString(message.content) : null,
-      isEncrypted: false
-    };
-    
-    // Emit to receiver
-    io.to(String(receiverId)).emit('new-message', {
-      conversationId,
-      message: messageData
-    });
-    
-    // Emit to sender (for their other devices/tabs)
-    io.to(String(req.user.id)).emit('new-message', {
-      conversationId,
-      message: messageData
-    });
-    
-    res.status(201).json({ message: "Product shared", data: messageData });
+    }));
+    for (const message of messages) {
+      io.to(String(receiverId)).to(String(req.user.id)).emit('new-message', { conversationId, message });
+    }
+    const [messageData] = messages;
+
+    res.status(201).json({ message: "Product shared", data: messageData, messages });
   } catch (error) {
     console.error("Error sharing product:", error);
     res.status(500).json({ message: "Internal server error" });
@@ -666,112 +656,25 @@ export const getUserPublicKey = async (req: Request, res: Response) => {
  * POST /chat/setup-encryption
  * Body: { publicKey: string, encryptedPrivateKey: string, privateKeyIV: string, deviceId: string }
  */
-export const setupEncryption = async (req: Request, res: Response) => {
-  const {
-    publicKey,
-    encryptedPrivateKey,
-    privateKeyIV,
-    masterKeyWrappedByPin,
-    pinWrapIV,
-    recoveryCodeWraps,
-    deviceId
-  } = req.body;
-  
-  if (!req.user) return res.status(401).json({ message: "User not authenticated" });
-  
-  if (!publicKey) {
-    return res.status(400).json({ 
-      message: "publicKey is required" 
-    });
-  }
-
-  // Validate envelope encryption fields
-  if (masterKeyWrappedByPin && (!pinWrapIV || !recoveryCodeWraps || recoveryCodeWraps.length !== 10)) {
-    return res.status(400).json({
-      message: "Envelope encryption requires pinWrapIV and exactly 10 recoveryCodeWraps"
-    });
-  }
-  
+export const setupEncryption = async (req: Request,res: Response) => {
+  if(!req.user) return res.status(401).json({message:'User not authenticated'});
+  const {publicKey,encryptedPrivateKey,privateKeyIV,masterKeyWrappedByPin,pinWrapIV,recoveryCodeWraps,deviceId}=req.body;
+  if([publicKey,encryptedPrivateKey,privateKeyIV,masterKeyWrappedByPin,pinWrapIV].some(v=>typeof v!=='string'||!v.length)||!Array.isArray(recoveryCodeWraps)||recoveryCodeWraps.length!==10||recoveryCodeWraps.some(w=>!w||typeof w.code!=='string'||typeof w.wrappedMasterKey!=='string'||typeof w.wrapIV!=='string'||!w.wrappedMasterKey||!w.wrapIV)||new Set(recoveryCodeWraps.map(w=>w.code)).size!==10) return res.status(400).json({message:'Complete key backup and ten unique recovery wraps are required'});
   try {
-    const { hashRecoveryCode } = await import('../utils/crypto');
-
-    // Get current devices
-    const currentUser = await prisma.user.findUnique({
-      where: { id: req.user.id },
-      select: { publicKeyDevices: true }
+    const {hashRecoveryCode}=await import('../utils/crypto');
+    await prisma.$transaction(async tx=>{
+      await tx.$queryRaw`SELECT id FROM User WHERE id = ${req.user!.id} FOR UPDATE`;
+      const user=await tx.user.findUniqueOrThrow({where:{id:req.user!.id}});
+      if(user.publicKey && user.publicKey!==publicKey) throw Object.assign(new Error('Existing keys must be unlocked or recovered before replacement'),{status:409});
+      const devices=Array.isArray(user.publicKeyDevices)?user.publicKeyDevices as any[]:[];
+      const name=typeof deviceId==='string'?deviceId.slice(0,255):'Unknown device';
+      await tx.user.update({where:{id:user.id},data:{publicKey,encryptedPrivateKey,privateKeyIV,masterKeyWrappedByPin,pinWrapIV,publicKeyDevices:devices.some(d=>d?.name===name)?devices:[...devices,{name,userAgent:req.headers['user-agent']||'Unknown',addedAt:new Date().toISOString(),lastUsedAt:new Date().toISOString()}],publicKeyUpdatedAt:new Date()}});
+      await tx.recoveryCodeWrap.deleteMany({where:{userId:user.id}});
+      await tx.recoveryCodeWrap.createMany({data:recoveryCodeWraps.map(w=>({userId:user.id,codeHash:hashRecoveryCode(w.code),wrappedMasterKey:w.wrappedMasterKey,wrapIV:w.wrapIV}))});
     });
-
-    const devices = currentUser?.publicKeyDevices ? (currentUser.publicKeyDevices as any[]) : [];
-    const newDevice = {
-      name: deviceId || 'Unknown device',
-      userAgent: req.headers['user-agent'] || 'Unknown',
-      addedAt: new Date().toISOString(),
-      lastUsedAt: new Date().toISOString()
-    };
-
-    // Update user's encryption keys with envelope encryption
-    await prisma.user.update({
-      where: { id: req.user.id },
-      data: {
-        publicKey,
-        encryptedPrivateKey: encryptedPrivateKey || null,
-        privateKeyIV: privateKeyIV || null,
-        masterKeyWrappedByPin: masterKeyWrappedByPin || null,
-        pinWrapIV: pinWrapIV || null,
-        publicKeyDevices: [...devices, newDevice],
-        publicKeyUpdatedAt: new Date()
-      }
-    });
-
-    // Store recovery code wraps (if provided)
-    if (recoveryCodeWraps && recoveryCodeWraps.length > 0) {
-      // Validate each wrap has required fields
-      for (let i = 0; i < recoveryCodeWraps.length; i++) {
-        const wrap = recoveryCodeWraps[i];
-        if (!wrap.code || !wrap.wrappedMasterKey || !wrap.wrapIV) {
-          return res.status(400).json({
-            message: `Recovery code wrap at index ${i} is missing required fields (code, wrappedMasterKey, wrapIV)`,
-            received: {
-              code: wrap.code ? 'present' : 'missing',
-              wrappedMasterKey: wrap.wrappedMasterKey ? 'present' : 'missing',
-              wrapIV: wrap.wrapIV ? 'present' : 'missing'
-            }
-          });
-        }
-      }
-
-      // Delete old recovery codes
-      await prisma.recoveryCodeWrap.deleteMany({
-        where: { userId: req.user.id }
-      });
-
-      // Hash recovery codes before storing (NEVER store plain codes!)
-      const hashedWraps = recoveryCodeWraps.map((wrap: any) => ({
-        userId: req.user.id,
-        codeHash: hashRecoveryCode(wrap.code),
-        wrappedMasterKey: wrap.wrappedMasterKey,
-        wrapIV: wrap.wrapIV
-      }));
-
-      // Store new recovery code wraps
-      await prisma.recoveryCodeWrap.createMany({
-        data: hashedWraps
-      });
-    }
-    
-    // Clear cache
     await delCache(`user:${req.user.id}:publicKey`);
-    
-    res.status(200).json({ 
-      message: "Encryption keys updated successfully",
-      device: deviceId || 'Unknown device',
-      recoveryCodesStored: recoveryCodeWraps?.length || 0,
-      updatedAt: new Date()
-    });
-  } catch (error) {
-    console.error("Error setting up encryption:", error);
-    res.status(500).json({ message: "Internal server error" });
-  }
+    return res.json({message:'Encryption keys updated successfully',recoveryCodesStored:10});
+  }catch(error:any){return res.status(error.status||500).json({message:error.status?error.message:'Could not save the Chat key backup'});}
 };
 
 /**
@@ -882,3 +785,14 @@ export const useRecoveryCode = async (req: Request, res: Response) => {
   }
 };
 
+
+export const uploadChatImage = async(req:Request,res:Response) => {
+  if(!req.user) return res.status(401).json({message:'User not authenticated'});
+  const file=req.file;
+  if(!file || file.size>5*1024*1024) return res.status(400).json({message:'Choose an image up to 5 MB'});
+  const b=file.buffer;
+  const valid=(file.mimetype==='image/png'&&b.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))||(file.mimetype==='image/jpeg'&&b[0]===255&&b[1]===216)||(file.mimetype==='image/gif'&&b.subarray(0,4).toString()==='GIF8')||(file.mimetype==='image/webp'&&b.subarray(0,4).toString()==='RIFF'&&b.subarray(8,12).toString()==='WEBP');
+  if(!valid) return res.status(400).json({message:'Supported images: PNG, JPEG, GIF or WebP'});
+  try {const ext=file.mimetype.split('/')[1];const imageUrl=await uploadToFirebase({...file,originalname:`chat-${req.user.id}-${Date.now()}.${ext}`},true);return res.status(201).json({imageUrl});}
+  catch{return res.status(503).json({message:'Image upload is unavailable. Please retry.'});}
+};

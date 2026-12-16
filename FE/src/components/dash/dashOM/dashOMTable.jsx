@@ -1,19 +1,26 @@
+import { useAdminList } from "../dashHeader";
+import { displayStore, displayPaymentMethod } from '../../../utils/deliveryStatus';
+import { deliveryStatusClass } from "../../../utils/deliveryStatus";
 import React, { useEffect, useState } from 'react';
 import { FaChevronDown } from 'react-icons/fa';
 import axiosInstance from '../../../configs/axiosInstance'; // Adjust path if needed
 import CustomStatusDropdown from './CustomStatusDropDown';
 
-const STATUS_OPTIONS = ["ORDERED", "SHIPPING", "COMPLETE"];
+const LABELS = {ORDERED:'Order Placed',PREPARING:'Preparing Order',SHIPPING:'Shipping',COMPLETE:'Completed',AWAITING_PICKUP:'Awaiting Pickup',CANCELLATION_REQUESTED:'Cancellation Requested',CANCELLED:'Cancelled',UNSUPPORTED:'Unsupported Order',CLOSING_PICKUP:'Closing Pickup'};
+const STATUS_OPTIONS = Object.keys(LABELS);
 
 
 const STATUS_FILTERS = ["ALL", ...STATUS_OPTIONS];
 
 const DashOMTable = () => {
+    const { matches, compare, asc, change } = useAdminList();
     const [orders, setOrders] = useState([]);
+    const [lastLoaded, setLastLoaded] = useState(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
     const [editingStatusId, setEditingStatusId] = useState(null);
-    const [sortAsc, setSortAsc] = useState(true);
+    const sortAsc = asc;
+    const setSortAsc = active => change("sort", active ? "asc" : "");
     const [statusFilterIdx, setStatusFilterIdx] = useState(0); // 0 = ALL
     const [search, setSearch] = useState("");
 
@@ -39,12 +46,21 @@ const DashOMTable = () => {
                         date: order.date,
                         time: order.time,
                         status: item.state,
+                        deliveryStatus:item.deliveryStatus,
+                        paymentStatus:item.paymentStatusLabel,
+                        pickupDeadline:item.pickupDeadline,
+                        completionDescription:item.completionDescription,
+                        allowedNextStates:item.allowedNextStates || [],
+                        deliveryType:item.deliveryType,
+                        branchName:item.branchName,
+                        cancellationSettlementPending:item.cancellationSettlementPending,
                         method: order.method,
                         shippingAddress: item.shippingAddress,
                         refundStatus: item.refundStatus,
                     }))
                 );
                 setOrders(flattenedOrders);
+                setLastLoaded(new Date());
             }
         } catch (err) {
             setError('Failed to fetch orders');
@@ -53,25 +69,15 @@ const DashOMTable = () => {
         }
     };
 
-    const getStatusClass = (status) => {
-        switch (status) {
-            case 'COMPLETE':
-                return 'bg-green-100 text-green-700';
-            case 'ORDERED':
-                return 'bg-yellow-100 text-yellow-700';
-            case 'SHIPPING':
-                return 'bg-orange-100 text-orange-700';
-            default:
-                return 'bg-gray-100 text-gray-700';
-        }
-    };
+    const getStatusClass = deliveryStatusClass;
 
     const formatDate = (dateStr) => {
         const d = new Date(dateStr);
+        if (Number.isNaN(d.getTime())) return '—';
         return d.toLocaleDateString('en-US', {
             month: 'short',
             day: 'numeric',
-            year: 'numeric'
+            year: 'numeric', timeZone: 'Asia/Ho_Chi_Minh'
         });
     };
 
@@ -84,23 +90,21 @@ const DashOMTable = () => {
 
     const handleStatusChange = async (transactionDetailId, newStatus) => {
         try {
-            await axiosInstance.put(`/shipping/${transactionDetailId}/state`, {
-                transactionDetailId,
-                state: newStatus,
-            });
-            setOrders((prev) =>
-                prev.map((order) =>
-                    order.transactionDetailId === transactionDetailId ? { ...order, status: newStatus } : order
-                )
-            );
+            const line = orders.find(item=>item.transactionDetailId===transactionDetailId);
+            const codCompletion=newStatus==='COMPLETE' && line?.method?.toUpperCase()==='COD';
+            if(codCompletion && !window.confirm('Confirm that this delivery was received and its COD payment was collected?')) return;
+            if(newStatus==='CANCELLED' && !window.confirm('Approve cancellation? Handover will be blocked. Refund settlement remains pending until the refund workflow is agreed.')) return;
+            await axiosInstance.put(`/shipping/${transactionDetailId}/state`, {state:newStatus,paymentCollected:codCompletion});
+            await fetchOrders();
             setEditingStatusId(null);
-        } catch {
-            alert('Failed to update status');
+        } catch (error) {
+            alert(error.response?.data?.message || 'Failed to update status');
+            await fetchOrders();
         }
     };
 
     // Filtering, searching, and sorting logic
-    let filteredOrders = orders;
+    let filteredOrders = orders.filter(o => matches(o.orderId,o.item,o.customerName,o.customerEmail,o.branchName,LABELS[o.status],o.paymentStatus));
     const currentStatusFilter = STATUS_FILTERS[statusFilterIdx];
     if (currentStatusFilter !== "ALL") {
         filteredOrders = filteredOrders.filter((o) => o.status === currentStatusFilter);
@@ -113,10 +117,11 @@ const DashOMTable = () => {
             (o.item && o.item.toLowerCase().includes(s))
         );
     }
-    filteredOrders = [...filteredOrders].sort((a, b) => sortAsc ? a.transactionDetailId - b.transactionDetailId : b.transactionDetailId - a.transactionDetailId);
+    filteredOrders = [...filteredOrders].sort((a, b) => compare({ ...a, id: a.transactionDetailId }, { ...b, id: b.transactionDetailId }));
 
     return (
         <div className="bg-white p-6 rounded-2xl shadow-sm w-full">
+            {lastLoaded && <p className="mb-2 text-xs text-gray-600">Updated {lastLoaded.toLocaleTimeString('en-GB', { timeZone: 'Asia/Ho_Chi_Minh' })} (GMT+7)</p>}
             {/* Filter & Search */}
             <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-2 mb-4">
                 <input
@@ -129,16 +134,14 @@ const DashOMTable = () => {
                 <div className="flex justify-end space-x-4 mt-2 sm:mt-0">
                     <button
                         className="bg-gray-100 px-4 py-2 rounded-full text-sm flex items-center"
-                        onClick={() => setSortAsc((asc) => !asc)}
+                        onClick={() => setSortAsc(!sortAsc)}
                     >
-                        {sortAsc ? "Ascending Id" : "Descending Id"} <FaChevronDown className="ml-2 text-xs" />
+                        {sortAsc ? "Ascending" : "Descending"} <FaChevronDown className="ml-2 text-xs" />
                     </button>
-                    <button
-                        className="bg-gray-100 px-4 py-2 rounded-full text-sm flex items-center"
-                        onClick={() => setStatusFilterIdx((idx) => (idx + 1) % STATUS_FILTERS.length)}
-                    >
-                        Status: {currentStatusFilter} <FaChevronDown className="ml-2 text-xs" />
-                    </button>
+                    <select aria-label="Delivery status" value={statusFilterIdx} onChange={e => setStatusFilterIdx(Number(e.target.value))} className="rounded-full bg-gray-100 px-4 py-2 text-sm">
+                        {STATUS_FILTERS.map((status, index) => <option key={status} value={index}>{LABELS[status] || 'All statuses'}</option>)}
+                    </select>
+                    <button type="button" onClick={fetchOrders} disabled={loading} className="rounded-full bg-gray-100 px-4 py-2 text-sm">Refresh</button>
                 </div>
             </div>
 
@@ -150,22 +153,23 @@ const DashOMTable = () => {
                         <th className="py-3 font-medium">Item</th>
                         <th className="py-3 font-medium">Customer</th>
                         <th className="py-3 font-medium">Date</th>
-                        <th className="py-3 font-medium">Status</th>
+                        <th className="py-3 font-medium">Delivery Status</th>
+                        <th className="py-3 font-medium">Payment / Method</th>
                         <th className="py-3 font-medium text-right">Price</th>
                     </tr>
                 </thead>
                 <tbody>
                     {loading ? (
                         <tr>
-                            <td colSpan={6} className="py-8 text-center text-gray-400">Loading...</td>
+                            <td colSpan={7} className="py-8 text-center text-gray-400">Loading...</td>
                         </tr>
                     ) : error ? (
                         <tr>
-                            <td colSpan={6} className="py-8 text-center text-red-500">{error}</td>
+                            <td colSpan={7} className="py-8 text-center text-red-500">{error}</td>
                         </tr>
                     ) : filteredOrders.length === 0 ? (
                         <tr>
-                            <td colSpan={6} className="py-8 text-center text-gray-400">No orders found.</td>
+                            <td colSpan={7} className="py-8 text-center text-gray-400">No orders found.</td>
                         </tr>
                     ) : (
                         filteredOrders.map((order) => (
@@ -178,7 +182,7 @@ const DashOMTable = () => {
                                     {editingStatusId === order.transactionDetailId ? (
                                     <CustomStatusDropdown
                                     value={order.status}
-                                    options={STATUS_OPTIONS}
+                                    options={order.allowedNextStates}
                                     onChange={(newStatus) => handleStatusChange(order.transactionDetailId, newStatus)}
                                     onBlur={() => setEditingStatusId(null)}
                                     getStatusClass={getStatusClass}
@@ -186,12 +190,19 @@ const DashOMTable = () => {
                                     ) : (
                                         <span
                                             className={`px-3 py-1 text-sm rounded-full cursor-pointer ${getStatusClass(order.status)}`}
-                                            onClick={() => setEditingStatusId(order.transactionDetailId)}
-                                            title="Click to change status"
+                                            onClick={() => {if(order.allowedNextStates.length)setEditingStatusId(order.transactionDetailId);}}
+                                            title={order.allowedNextStates.length ? "Choose a permitted next step" : (order.status === "SHIPPING" ? "Waiting for the customer to confirm receipt" : "No permitted transition")}
                                         >
-                                            {order.status}
+                                            {LABELS[order.status] || order.status}
                                         </span>
+
                                     )}
+                                </td>
+                                <td className="py-4"><div>{order.paymentStatus}</div><div className="text-xs">{displayPaymentMethod(order.method)} · {order.deliveryType==='PICKUP'?'Pickup':'Ship'}</div><div className="text-xs">{displayStore({ name: order.branchName }).name}</div>
+                                {order.pickupDeadline && <div className="text-xs">Pickup by: {new Date(order.pickupDeadline).toLocaleString()}</div>}
+                                {order.completionDescription && <div className="text-xs">{order.completionDescription}</div>}
+                                {order.status==='CANCELLATION_REQUESTED' && <div className="text-red-700 text-xs">Handover locked — cancellation under review</div>}
+                                {order.cancellationSettlementPending && <div className="text-red-700 text-xs">Refund settlement pending</div>}
                                 </td>
                                 <td className="py-4 text-right">{formatPrice(order.unitPrice)}</td>
                             </tr>

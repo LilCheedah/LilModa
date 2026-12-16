@@ -1,11 +1,15 @@
+import { API_BASE_URL, API_HEADERS } from './apiBaseUrl';
 import axios, { InternalAxiosRequestConfig, AxiosResponse, AxiosError } from 'axios';
 
-const AUTH_TOKEN_KEY = 'auth_token';
+import { AUTH_TOKEN_KEY, expireSession } from '../utils/authSession';
 
 const axiosInstance = axios.create({
-  baseURL: import.meta.env.DEV ? '' : 'https://moda-production.up.railway.app',
+  // Previous Railway configuration (retained for reference):
+  // baseURL: import.meta.env.DEV ? '' : 'https://moda-production.up.railway.app',
+  baseURL: API_BASE_URL,
   timeout: 10000,
   headers: {
+    ...API_HEADERS,
     'Content-Type': 'application/json',
   },
 });
@@ -13,7 +17,7 @@ const axiosInstance = axios.create({
 axiosInstance.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
     const token = localStorage.getItem(AUTH_TOKEN_KEY);
-    if (token) {
+    if (token && !config.headers?.Authorization) {
       config.headers = config.headers || {};
       config.headers.Authorization = `Bearer ${token}`;
     }
@@ -23,5 +27,13 @@ axiosInstance.interceptors.request.use(
     return Promise.reject(error);
   }
 );
+
+axiosInstance.interceptors.response.use(response => response, (error: AxiosError) => {
+  if (error.response?.status === 401) {
+    const authorization = String(error.config?.headers?.Authorization || '');
+    if (authorization.startsWith('Bearer ')) expireSession(authorization.slice(7));
+  }
+  return Promise.reject(error);
+});
 
 export default axiosInstance;

@@ -1,18 +1,27 @@
-import React, { useState, useEffect, useRef } from "react";
+import { catalogVariant, catalogRepresentatives, colourLabel, isDiscoverable, isOfferedColour, productDescription, productMaterials, recordRecentlyViewed } from "../utils/catalogVariants";
+import "./productColourTransition.css";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import Header from "../components/header";
 import Footer from "../components/footer";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import axiosInstance from "../configs/axiosInstance";
-import { useCart } from "../context/CartContext";
+import { useCart, showCartNotice } from "../context/CartContext";
 import FulfillmentOptions from "../components/FulfillmentOptions";
 import ShareProductButton from "../components/product/ShareProductButton";
-import toast from "react-hot-toast";
+
+const SIZE_GUIDES = [
+  { title: "Men", rows: [["S", "160–168", "50–58", "86–90"], ["M", "166–174", "58–66", "90–96"], ["L", "172–180", "66–75", "96–102"], ["XL", "178–186", "75–85", "102–110"], ["2XL", "182–190", "85–95", "110–118"]] },
+  { title: "Women", rows: [["S", "150–157", "40–47", "78–82"], ["M", "155–162", "47–54", "82–88"], ["L", "160–167", "54–62", "88–94"], ["XL", "165–172", "62–70", "94–102"], ["2XL", "168–176", "70–80", "102–110"]] },
+];
+const SIZE_ORDER = ["S", "M", "L", "XL", "2XL"];
+const sizeRank = value => SIZE_ORDER.includes(value) ? SIZE_ORDER.indexOf(value) : SIZE_ORDER.length;
 
 const ProductDetail = () => {
   // ============================================================================
   // HOOKS & STATE
   // ============================================================================
   const location = useLocation();
+  const navigate = useNavigate();
   const searchParams = new URLSearchParams(location.search);
   const productId = searchParams.get("id");
   const { addToCart, items } = useCart();
@@ -21,6 +30,8 @@ const ProductDetail = () => {
   const [product, setProduct] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [retry, setRetry] = useState(0);
+  const slideDirection = useRef(1);
 
   // Selection State
   const [selectedColor, setSelectedColor] = useState("");
@@ -29,6 +40,7 @@ const ProductDetail = () => {
   const [currentImageIndex, setCurrentImageIndex] = useState(0);
 
   // UI State
+  const sizeChartRef = useRef(null);
   const [activeTab, setActiveTab] = useState("description");
   const [showFulfillment, setShowFulfillment] = useState(false);
   const [fulfillmentData, setFulfillmentData] = useState(null);
@@ -39,7 +51,7 @@ const ProductDetail = () => {
   const [ratingStats, setRatingStats] = useState({ averageRating: 0, totalReviews: 0 });
 
   // Related Products State
-  const [relatedProducts, setRelatedProducts] = useState([]);
+  const [catalog, setCatalog] = useState([]);
   const [relatedLoading, setRelatedLoading] = useState(false);
   const [statsMap, setStatsMap] = useState({});
 
@@ -63,8 +75,19 @@ const ProductDetail = () => {
       sizes = product.sizes.map((s) => s.label);
     }
   }
+  sizes = [...sizes].sort((a, b) => sizeRank(a) - sizeRank(b));
   const colors = product?.colors || [];
+  const variant = catalogVariant(product);
+  const siblings = variant ? catalog.filter(item => catalogVariant(item)?.family === variant.family && isOfferedColour(item)) : [];
+  const activeSiblingIndex = siblings.findIndex(item => String(item.id) === String(product?.id));
+  const variantFamily = variant?.family;
+  const relatedProducts = useMemo(() => catalogRepresentatives(catalog.filter(item =>
+    String(item.id) !== productId &&
+    (!variantFamily || catalogVariant(item)?.family !== variantFamily) &&
+    isDiscoverable(item)
+  )), [catalog, productId, variantFamily]);
 
+  const changingProduct = Boolean(product && String(product.id) !== productId);
   const maxAllowed = getMaxQtyAllowed();
   const isOutOfStock = maxAllowed <= 0;
 
@@ -78,11 +101,26 @@ const ProductDetail = () => {
       setLoading(false);
       return;
     }
+    const controller = new AbortController();
     setLoading(true);
+    setError(null);
+    setShowFulfillment(false);
+    setFulfillmentData(null);
     axiosInstance
-      .get(`/clothes/${productId}`)
-      .then((res) => {
+      .get(`/clothes/${productId}`, { signal: controller.signal })
+      .then(async (res) => {
+        const imageUrl = res.data.mainImg?.url;
+        if (imageUrl && catalogVariant(res.data)) {
+          const preview = new Image();
+          preview.src = imageUrl;
+          await preview.decode().catch(() => {});
+        }
+        if (controller.signal.aborted) return;
+        setQty(1);
+        setSelectedSize("");
+        setCurrentImageIndex(0);
         setProduct(res.data);
+        recordRecentlyViewed(res.data);
 
         // Sync size stock to localStorage for CartContext
         if (Array.isArray(res.data.sizes)) {
@@ -109,24 +147,32 @@ const ProductDetail = () => {
         }
 
         // Set defaults
-        if (res.data.colors?.length) setSelectedColor(res.data.colors[0]);
+        setSelectedColor(catalogVariant(res.data)?.colour ?? res.data.colors?.[0] ?? "");
         if (res.data.sizes?.length) {
-          const first = res.data.sizes[0];
+          const first = [...res.data.sizes].sort((a, b) =>
+            sizeRank(typeof a === "object" ? a.label : a) -
+            sizeRank(typeof b === "object" ? b.label : b)
+          )[0];
           setSelectedSize(typeof first === "object" ? first.label : first);
         }
         setError(null);
       })
-      .catch(() => setError("Failed to load product"))
-      .finally(() => setLoading(false));
-  }, [productId]);
+      .catch(() => { if (!controller.signal.aborted) setError("Failed to load product"); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [productId, retry]);
 
   useEffect(() => {
     if (!productId) return;
 
+    const controller = new AbortController();
     const fetchComments = async () => {
       setCommentsLoading(true);
+      setComments([]);
+      setRatingStats({ averageRating: 0, totalReviews: 0 });
       try {
-        const response = await axiosInstance.get(`/comments/product/${productId}`);
+        const response = await axiosInstance.get(`/comments/product/${productId}`, { signal: controller.signal });
+        if (controller.signal.aborted) return;
         if (response.data?.comments) {
           setComments(response.data.comments);
           setRatingStats(response.data.ratingStats || { averageRating: 0, totalReviews: 0 });
@@ -135,57 +181,27 @@ const ProductDetail = () => {
           setRatingStats({ averageRating: 0, totalReviews: 0 });
         }
       } catch {
+        if (controller.signal.aborted) return;
         setComments([]);
         setRatingStats({ averageRating: 0, totalReviews: 0 });
       } finally {
-        setCommentsLoading(false);
+        if (!controller.signal.aborted) setCommentsLoading(false);
       }
     };
 
     fetchComments();
+    return () => controller.abort();
   }, [productId]);
 
   useEffect(() => {
-    if (!productId) return;
-
-    const toArray = (data) => {
-      if (Array.isArray(data)) return data;
-      if (Array.isArray(data?.items)) return data.items;
-      if (Array.isArray(data?.data)) return data.data;
-      if (Array.isArray(data?.results)) return data.results;
-      if (Array.isArray(data?.clothes)) return data.clothes;
-      return [];
-    };
-
-    let cancelled = false;
-
-    const fetchAll = async () => {
-      setRelatedLoading(true);
-      try {
-        const res = await axiosInstance.get("/clothes/list");
-        const raw = toArray(res.data);
-
-        // Remove current product and de-duplicate
-        const arr = raw
-          .filter((p) => String(p?.id) !== String(productId))
-          .filter(
-            ((seen) => (p) =>
-              seen.has(String(p.id)) ? false : (seen.add(String(p.id)), true))(new Set())
-          );
-
-        if (!cancelled) setRelatedProducts(arr);
-      } catch {
-        if (!cancelled) setRelatedProducts([]);
-      } finally {
-        if (!cancelled) setRelatedLoading(false);
-      }
-    };
-
-    fetchAll();
-    return () => {
-      cancelled = true;
-    };
-  }, [productId]);
+    const controller = new AbortController();
+    setRelatedLoading(true);
+    axiosInstance.get("/clothes/list", { signal: controller.signal })
+      .then(({ data }) => { if (!controller.signal.aborted && Array.isArray(data)) setCatalog(data); })
+      .catch(() => { if (!controller.signal.aborted) setCatalog([]); })
+      .finally(() => { if (!controller.signal.aborted) setRelatedLoading(false); });
+    return () => controller.abort();
+  }, []);
 
   useEffect(() => {
     if (!relatedProducts?.length) return;
@@ -311,28 +327,41 @@ const ProductDetail = () => {
     setQty(safe);
   };
 
-  const handleNextImage = () => {
-    if (!imageUrls.length) return;
-    setCurrentImageIndex((i) => (i === imageUrls.length - 1 ? 0 : i + 1));
+  const selectVariant = (id, direction) => {
+    if (String(id) === productId) {
+      if (error) setRetry(value => value + 1);
+      return;
+    }
+    const index = siblings.findIndex(item => String(item.id) === productId);
+    const nextIndex = siblings.findIndex(item => item.id === id);
+    slideDirection.current = direction ?? (nextIndex < index ? -1 : 1);
+    const params = new URLSearchParams(location.search);
+    params.set("id", String(id));
+    navigate({ pathname: location.pathname, search: params.toString() });
   };
 
-  const handlePrevImage = () => {
-    if (!imageUrls.length) return;
-    setCurrentImageIndex((i) => (i === 0 ? imageUrls.length - 1 : i - 1));
+  const moveGallery = direction => {
+    if (siblings.length > 1) {
+      const index = siblings.findIndex(item => String(item.id) === productId);
+      const next = index < 0 ? (direction > 0 ? 0 : siblings.length - 1) : (index + direction + siblings.length) % siblings.length;
+      selectVariant(siblings[next].id, direction);
+    } else if (imageUrls.length > 1) {
+      setCurrentImageIndex(index => (index + direction + imageUrls.length) % imageUrls.length);
+    }
   };
 
   // ============================================================================
   // RENDER
   // ============================================================================
 
-  if (loading) {
+  if (!product && loading) {
     return (
       <div className="min-h-screen flex items-center justify-center">
         <span className="text-xl">Loading product...</span>
       </div>
     );
   }
-  if (error) {
+  if (!product && error) {
     return (
       <div className="min-h-screen flex items-center justify-center">
         <span className="text-xl text-red-500">{error}</span>
@@ -340,29 +369,54 @@ const ProductDetail = () => {
     );
   }
   if (!product) return null;
+  const onlineQuantity = product.sizes?.find(size => size.label === selectedSize)?.branches?.find(branch=>branch.branchCode==='ONLINE-WH' && branch.isActive)?.quantity || 0;
+  const canShip = onlineQuantity >= qty;
 
   return (
     <div className="relative-container noise-overlay min-h-screen flex flex-col">
       <Header />
 
       <div className="pt-40 text-gray-800 font-sans">
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 px-12 mx-auto">
+        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-5 px-4 sm:px-12 mx-auto">
           {/* LEFT – Images */}
-          <div className="lg:col-span-2">
-            <div className="relative w-full flex items-center justify-center">
+          <div className="min-w-0">
+            <div className={`relative w-full flex items-center justify-center overflow-hidden ${variant ? "aspect-[3/4] max-h-[72vh]" : ""}`}>
+              {activeSiblingIndex >= 0 && (
+                <div className="product-colour-backdrop" aria-hidden="true">
+                  {siblings.map((item, index) => {
+                    const distance = (index - activeSiblingIndex + siblings.length) % siblings.length;
+                    const offset = distance > siblings.length / 2 ? distance - siblings.length : distance;
+                    const image = item.mainImg?.url;
+                    if (!image) return null;
+                    return (
+                      <img key={item.id} src={image} alt="" decoding="async"
+                        className="product-colour-backdrop-image"
+                        style={{
+                          "--colour-depth-offset": `${offset * 35}%`,
+                          "--colour-depth-opacity": offset === 0 ? 0 : 0.27 / Math.abs(offset),
+                          zIndex: siblings.length - Math.abs(offset),
+                        }}
+                      />
+                    );
+                  })}
+                </div>
+              )}
               <img
+                key={`${product.id}:${currentImageIndex}`}
+                style={{ "--colour-slide-offset": `${slideDirection.current * 14}%` }}
                 src={imageUrls[currentImageIndex]}
-                alt="Product Main"
-                className="w-[80%] h-auto object-contain"
+                alt={product.name}
+                className={`w-[80%] max-h-[72vh] object-contain ${variant ? "relative z-[8] h-full product-colour-slide" : "h-auto"}`}
               />
 
               {/* Chevron buttons */}
               <button
-                onClick={handlePrevImage}
-                aria-label="Previous image"
+                onClick={() => moveGallery(-1)}
+                disabled={siblings.length < 2 && imageUrls.length < 2}
+                aria-label={siblings.length > 1 ? "Previous colour" : "Previous image"}
                 className="absolute left-4 top-1/2 -translate-y-1/2 z-10
                            h-10 w-10 flex items-center justify-center rounded-full
-                           text-[#353535] hover:text-black transition"
+                           text-[#353535] hover:text-black transition disabled:hidden"
               >
                 <svg viewBox="0 0 24 24" className="h-8 w-8" fill="none" stroke="currentColor" strokeWidth="2">
                   <path d="M15 18l-6-6 6-6" strokeLinecap="round" strokeLinejoin="round" />
@@ -370,11 +424,12 @@ const ProductDetail = () => {
               </button>
 
               <button
-                onClick={handleNextImage}
-                aria-label="Next image"
+                onClick={() => moveGallery(1)}
+                disabled={siblings.length < 2 && imageUrls.length < 2}
+                aria-label={siblings.length > 1 ? "Next colour" : "Next image"}
                 className="absolute right-4 top-1/2 -translate-y-1/2 z-10
                            h-10 w-10 flex items-center justify-center rounded-full
-                           text-[#353535] hover:text-black transition"
+                           text-[#353535] hover:text-black transition disabled:hidden"
               >
                 <svg viewBox="0 0 24 24" className="h-8 w-8" fill="none" stroke="currentColor" strokeWidth="2">
                   <path d="M9 6l6 6-6 6" strokeLinecap="round" strokeLinejoin="round" />
@@ -396,7 +451,7 @@ const ProductDetail = () => {
           </div>
 
           {/* RIGHT – Details */}
-          <div className="font-Jsans text-[#353535]">
+          <div className="font-Jsans text-[#353535] text-[18.4px] [&_.text-sm]:text-[16.1px] [&_.text-xs]:text-[13.8px] [&_.text-lg]:text-[20.7px] [&_.text-xl]:text-[23px]">
             <nav className="text-gray-500 text-sm mb-4">
               <a href="/" className="hover:underline">Home</a> /{" "}
               <a href="/store" className="hover:underline">Store</a> /{" "}
@@ -404,7 +459,7 @@ const ProductDetail = () => {
             </nav>
 
             <h1 className="text-4xl text-black font-bold">{product.name}</h1>
-            <p className="text-4xl text-black mt-4">{formatVND(product.price)}</p>
+            <p className="text-[41.4px] leading-tight text-black mt-4">{formatVND(product.price)}</p>
 
             {/* Tabs */}
             <div className="flex mt-4 border-b border-gray-300">
@@ -431,16 +486,16 @@ const ProductDetail = () => {
             </div>
 
             {activeTab === "description" && (
-              <p className="mt-4">{product.description}</p>
+              <p className="mt-4">{productDescription(product)}</p>
             )}
             {activeTab === "materials" && (
               <p className="mt-4">
-                {product.material || "High-quality materials, ethically sourced."}
+                {productMaterials(product)}
               </p>
             )}
 
             {/* Colors */}
-            {colors.length > 0 && (
+            {!variant && colors.length > 0 && (
               <div className="mt-4">
                 <p className="text-black font-semibold">
                   Product color: <span>{selectedColor}</span>
@@ -452,7 +507,7 @@ const ProductDetail = () => {
                       key={i}
                       onClick={() => setSelectedColor(color)}
                       className={`w-12 h-12 rounded-full border-2 cursor-pointer ${
-                        selectedColor === color ? "border-black" : "border-gray-300"
+                        selectedColor === color ? "border-black" : "border-gray-300 bg-[#F5F5F5]/50 text-black"
                       }`}
                       style={{ backgroundColor: color }}
                     />
@@ -461,10 +516,38 @@ const ProductDetail = () => {
               </div>
             )}
 
+            {variant && (
+              <fieldset className="mt-4">
+                <legend className="text-black font-semibold">Product Colour</legend>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {(siblings.length ? siblings : [product]).map(item => {
+                    const label = colourLabel(catalogVariant(item).colour);
+                    const selected = String(item.id) === String(product.id);
+                    return (
+                      <button key={item.id} type="button" aria-pressed={selected}
+                        onClick={() => selectVariant(item.id)}
+                        className={`rounded border px-4 py-2 ${selected ? "border-[#434237] bg-[#434237] text-white" : "border-gray-300 bg-[#F5F5F5]/50 text-black"}`}>
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+                {changingProduct && error && <p role="alert" className="mt-2 text-sm text-[#434237]">
+                  Could not load this colour. Select it again to retry.
+                </p>}
+              </fieldset>
+            )}
+
             {/* Sizes */}
             {sizes.length > 0 && (
               <div className="mt-4">
-                <p className="text-black font-semibold">Product size</p>
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-black font-semibold">Product size</p>
+                  <button type="button" onClick={() => sizeChartRef.current?.showModal()}
+                    className="text-sm text-[#434237] underline underline-offset-4 hover:text-black focus-visible:outline focus-visible:outline-2 rounded px-2 py-1">
+                    Size guide
+                  </button>
+                </div>
                 <div className="flex flex-wrap gap-4 mt-2">
                   {sizes.map((size) => (
                     <button
@@ -473,10 +556,11 @@ const ProductDetail = () => {
                         setSelectedSize(size);
                         setQty(1);
                       }}
-                      className={`w-12 h-12 border font-Jsans text-xl text-center bg-[#F5F5F5]/50 rounded cursor-pointer ${
+                      aria-pressed={selectedSize === size}
+                      className={`w-12 h-12 border font-Jsans leading-none text-center rounded cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 ${size === "2XL" ? "text-lg" : "text-xl"} ${
                         selectedSize === size
-                          ? "border-black/50 font-bold bg-[#F5F5F5]"
-                          : "border-gray-300"
+                          ? "border-[#434237] font-bold bg-[#434237] text-white ring-2 ring-[#BFAF92] ring-offset-2"
+                          : "border-gray-300 bg-[#F5F5F5]/50 text-black"
                       }`}
                     >
                       {size}
@@ -510,7 +594,7 @@ const ProductDetail = () => {
                   disabled={qty >= Math.max(1, maxAllowed)}
                   title={
                     qty >= Math.max(1, maxAllowed)
-                      ? `Chỉ còn ${maxAllowed} sản phẩm cho size này`
+                      ? `Only ${maxAllowed} available in this size`
                       : undefined
                   }
                 >
@@ -519,7 +603,7 @@ const ProductDetail = () => {
               </div>
               {Number.isFinite(maxAllowed) && (
                 <div className="mt-1 text-sm text-gray-600">
-                  Còn lại {maxAllowed} sản phẩm cho size này
+                  {maxAllowed} available in this size
                 </div>
               )}
             </div>
@@ -528,26 +612,27 @@ const ProductDetail = () => {
             {!isOutOfStock && !showFulfillment && (
               <div className="mt-6 flex gap-2">
                 <button
-                  className="flex-1 py-3 px-6 rounded-lg transition text-white bg-[#434237] hover:bg-[#353535]"
+                  className="w-full min-h-14 py-3 px-5 rounded-lg border border-[#434237] font-medium transition text-white bg-[#434237] shadow-md hover:bg-[#353535] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+                  disabled={changingProduct}
                   onClick={() => setShowFulfillment(true)}
                 >
-                  Choose Fulfillment Option
+                  Pick up at Store
                 </button>
-                {product && <ShareProductButton product={product} />}
               </div>
             )}
 
             {/* Fulfillment Options Panel */}
-            {showFulfillment && !isOutOfStock && (
+            {showFulfillment && !changingProduct && !isOutOfStock && (
               <div className=" mx-auto max-w-5xl ">
                 <FulfillmentOptions
+                  initialMethod="pickup"
                   product={product}
                   selectedSize={selectedSize}
                   requestedQty={qty}
-                  onSelect={(fulfillmentChoice) => {
+                  onSelect={async (fulfillmentChoice) => {
                     setFulfillmentData(fulfillmentChoice);
                     const sizeId = getSelectedSizeId();
-                    const safeQty = Math.max(1, Math.min(qty, maxAllowed));
+                    const safeQty = Math.max(1, Math.min(fulfillmentChoice.totalQty ?? qty, maxAllowed));
                     
                     // Convert fulfillment data to API format
                     let fulfillmentPayload = { method: fulfillmentChoice.method };
@@ -568,30 +653,14 @@ const ProductDetail = () => {
                     }
                     
                     // Add to cart with fulfillment metadata
-                    addToCart(product, {
+                    const added = await addToCart(product, {
                       selectedColor,
                       selectedSize,
                       sizeId,
                       qty: safeQty,
                       fulfillment: fulfillmentPayload
                     });
-
-                    // Show success message based on fulfillment method
-                    if (fulfillmentChoice.method === 'ship') {
-                      const sources = fulfillmentChoice.allocation.items.map(i => i.location).join(', ');
-                      toast.success(`Added to cart! Ships from: ${sources}`);
-                    } else if (fulfillmentChoice.method === 'pickup') {
-                      const option = fulfillmentChoice.option;
-                      if (option.id === 'split') {
-                        toast.success(`Added! Pickup ${option.pickupQty} + Ship ${option.shipQty}`);
-                      } else if (option.id === 'transfer') {
-                        toast.success(`Added! Will be ready for pickup on ${new Date(option.eta).toLocaleDateString()}`);
-                      } else if (option.id === 'reduce') {
-                        toast.success(`Added ${option.pickupQty} items for pickup today`);
-                      } else if (option.id === 'ship-all') {
-                        toast.success('Added to cart! Will ship to home');
-                      }
-                    }
+                    if (!added) return;
 
                     // Reset fulfillment UI
                     setShowFulfillment(false);
@@ -613,24 +682,33 @@ const ProductDetail = () => {
             {/* Quick Add to cart (if user doesn't want fulfillment options) */}
             {!isOutOfStock && !showFulfillment && (
               <button
-                className="mt-3 py-3 px-6 w-full rounded-lg transition text-gray-700 border border-gray-300 hover:bg-gray-50"
-                onClick={() => {
+                className="mt-3 min-h-14 py-3 px-5 w-full rounded-lg border border-[#434237] font-medium transition text-[#434237] bg-transparent hover:bg-[#efe5d6] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+                disabled={changingProduct}
+                onClick={async () => {
                   const sizeId = getSelectedSizeId();
                   const safeQty = Math.max(1, Math.min(qty, maxAllowed));
                   if (safeQty <= 0) return;
+                  if (!canShip) { showCartNotice({ name: 'Online warehouse' }, 'Online warehouse has insufficient stock. Please choose Pick up at Store.'); return; }
                   // Default: ship from warehouse
-                  addToCart(product, { 
+                  const added = await addToCart(product, {
                     selectedColor, 
                     selectedSize, 
                     sizeId, 
                     qty: safeQty,
                     fulfillment: { method: 'ship' }
                   });
-                  toast.success('Added to cart! Default: Ship to Home');
+                  if (!added) return;
                 }}
               >
-                Quick Add (Ship to Home)
+                Ship to Home
               </button>
+            )}
+            {!isOutOfStock && !showFulfillment && !canShip && <p className="mt-2 text-sm text-[#8a4935]">Online warehouse has insufficient stock. Choose Pick up at Store to check local availability.</p>}
+
+            {!isOutOfStock && !showFulfillment && (
+              <div className="mt-4 flex items-center gap-2 text-sm text-[#434237]">
+                {!changingProduct && <ShareProductButton product={product} />}<span>Share with friends</span>
+              </div>
             )}
 
             {/* Out of stock button */}
@@ -675,19 +753,6 @@ const ProductDetail = () => {
           </div>
         )}
 
-        {/* More about this product (no gallery images) */}
-        {!showFulfillment && (
-          <section className="mt-20 px-8">
-            <div className="text-center mx-auto">
-              <h2 className="text-2xl mb-4 font-Jsans text-[#353535]">More about this product</h2>
-              <p className="font-Jsans font-light text-base text-[#434237] leading-loose">
-                {product.information ||
-                  "Donec quam felis, ultricies nec, pellentesque eu, pretium quis, sem. Nulla consequat massa quis enim."}
-              </p>
-            </div>
-          </section>
-        )}
-
         {/* Reviews (before suggestions) */}
         {!showFulfillment && (
           <section className="mt-20 px-8 mx-auto">
@@ -701,7 +766,7 @@ const ProductDetail = () => {
                   key={star}
                   className={`text-3xl ${
                     star <= Math.round(ratingStats.averageRating || 0)
-                      ? "text-[#434237]"
+                      ? "text-yellow-500"
                       : "text-gray-300"
                   }`}
                 >
@@ -735,6 +800,8 @@ const ProductDetail = () => {
                         Size: {comment.transactionDetail.size.label}
                       </p>
                     )}
+                    {comment.heightCm != null && <p className="text-xs text-gray-600">Height: {comment.heightCm} cm</p>}
+                    {comment.weightKg != null && <p className="text-xs text-gray-600">Weight: {comment.weightKg} kg</p>}
                   </div>
                   <div className="lg:ml-32">
                     <div className="flex items-center mb-2">
@@ -743,7 +810,7 @@ const ProductDetail = () => {
                           <span
                             key={star}
                             className={`text-xl ${
-                              star <= comment.rating ? "text-[#434237]" : "text-gray-300"
+                              star <= comment.rating ? "text-yellow-500" : "text-gray-300"
                             }`}
                           >
                             ★
@@ -755,6 +822,10 @@ const ProductDetail = () => {
                       </span>
                     </div>
                     <p className="text-[#353535] font-light max-w-[90%]">{comment.content}</p>
+                    {comment.photo?.startsWith("data:image/jpeg;base64,") && (
+                      <img src={comment.photo} alt="Customer review photo" loading="lazy"
+                        className="mt-3 max-h-64 max-w-full rounded-lg object-contain" />
+                    )}
                   </div>
                 </div>
               </div>
@@ -773,10 +844,10 @@ const ProductDetail = () => {
         {!showFulfillment && (!relatedLoading && relatedProducts.length === 0) ? null : (
           <section className="mt-20 px-8 relative">
             <div className="flex items-end justify-between mb-6">
-              <h2 className="text-2xl font-Jsans text-[#353535]">Gợi ý sản phẩm khác</h2>
+              <h2 className="text-2xl font-Jsans text-[#353535]">You may also like</h2>
               {!relatedLoading && relatedProducts.length > 0 && (
                 <a href="/store" className="text-sm text-gray-600 hover:underline">
-                  Xem thêm
+                  View more
                 </a>
               )}
             </div>
@@ -804,7 +875,7 @@ const ProductDetail = () => {
                   aria-disabled={!canLeft}
                   className={`hidden md:flex absolute -left-2 top-1/2 -translate-y-1/2 z-10
                               h-10 w-10 items-center justify-center rounded-full
-                              text-[#353535] hover:text-black transition
+                              text-[#353535] hover:text-black transition disabled:hidden
                               ${canLeft ? "opacity-100" : "opacity-40 pointer-events-none"}`}
                 >
                   <svg viewBox="0 0 24 24" className="h-8 w-8" fill="none" stroke="currentColor" strokeWidth="2">
@@ -818,7 +889,7 @@ const ProductDetail = () => {
                   aria-disabled={!canRight}
                   className={`hidden md:flex absolute -right-2 top-1/2 -translate-y-1/2 z-10
                               h-10 w-10 items-center justify-center rounded-full
-                              text-[#353535] hover:text-black transition
+                              text-[#353535] hover:text-black transition disabled:hidden
                               ${canRight ? "opacity-100" : "opacity-40 pointer-events-none"}`}
                 >
                   <svg viewBox="0 0 24 24" className="h-8 w-8" fill="none" stroke="currentColor" strokeWidth="2">
@@ -839,7 +910,7 @@ const ProductDetail = () => {
                       "";
                     const sizesText =
                       Array.isArray(p?.sizes) && p.sizes.length > 0
-                        ? (typeof p.sizes[0] === "object" ? p.sizes.map((s) => s.label) : p.sizes).join(", ")
+                        ? [...(typeof p.sizes[0] === "object" ? p.sizes.map((s) => s.label) : p.sizes)].sort((a, b) => sizeRank(a) - sizeRank(b)).join(", ")
                         : "Free size";
                     const colors = Array.isArray(p?.colors) ? p.colors.slice(0, 6) : [];
                     const stats = statsMap[p.id] || { avg: 0, total: 0 };
@@ -891,8 +962,8 @@ const ProductDetail = () => {
                               type="button"
                               onClick={(e) => e.preventDefault()}
                               className="ml-2 text-gray-500 hover:text-[#353535]"
-                              aria-label="Yêu thích"
-                              title="Thêm vào yêu thích"
+                              aria-label="Favorite"
+                              title="Add to favorites"
                             >
                               <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.6">
                                 <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 1 0-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 0 0 0-7.78z"/>
@@ -923,6 +994,39 @@ const ProductDetail = () => {
         )}
       </div>
 
+      <dialog ref={sizeChartRef} aria-labelledby="size-chart-title"
+        onKeyDown={event => {
+          if (event.key === "Escape") { event.preventDefault(); event.currentTarget.close(); }
+        }}
+        onClick={event => { if (event.target === event.currentTarget) event.currentTarget.close(); }}
+        className="m-auto w-[60vw] h-[60vh] max-w-none max-h-none p-0 rounded-2xl bg-[#f7f3ec] text-[#434237] shadow-2xl backdrop:bg-black/50 max-sm:w-[94vw] max-sm:h-[76vh]">
+        <div className="h-full flex flex-col p-4 sm:p-6">
+          <div className="flex items-center justify-between gap-4 mb-2">
+            <h2 id="size-chart-title" className="font-Jsans text-xl">Size guide</h2>
+            <button type="button" autoFocus onClick={() => sizeChartRef.current?.close()}
+              aria-label="Close size guide" className="rounded-full w-10 h-10 border border-[#434237]/30 hover:bg-[#efe5d6] text-xl shrink-0">×</button>
+          </div>
+          <div className="font-Jsans flex-1 min-h-0 flex flex-col gap-3 overflow-auto">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5 flex-1 min-h-0 max-md:shrink-0">
+              {SIZE_GUIDES.map(guide => (
+                <section key={guide.title} className="flex flex-col min-h-0 max-md:min-h-[260px]">
+                  <h3 className="text-lg font-semibold mb-2">{guide.title}</h3>
+                  <table className="w-full h-full table-fixed text-center text-sm lg:text-base border-collapse">
+                    <caption className="sr-only">{guide.title} reference body measurements</caption>
+                    <thead className="bg-[#434237] text-white"><tr>
+                      {["Size", "Height", "Weight", "Chest"].map((label, i) => <th key={label} scope="col" className="px-1 py-2 font-medium">{label}{i > 0 && <span className="block text-xs opacity-80">{i === 2 ? "kg" : "cm"}</span>}</th>)}
+                    </tr></thead>
+                    <tbody>{guide.rows.map((row, index) => <tr key={row[0]} className={index % 2 === 0 ? "bg-[#efe5d6]" : "bg-[#f7f3ec]"}>
+                      {row.map((value, i) => i === 0 ? <th key={i} scope="row" className="px-1 py-2 font-semibold">{value}</th> : <td key={i} className="px-1 py-2">{value}</td>)}
+                    </tr>)}</tbody>
+                  </table>
+                </section>
+              ))}
+            </div>
+            <p className="text-xs text-[#434237]/75 shrink-0">Reference measurements for the demo. Measure chest around the fullest part; confirm actual product measurements for fit.</p>
+          </div>
+        </div>
+      </dialog>
       <Footer />
     </div>
   );

@@ -76,7 +76,15 @@ export const clothesList = async (req: Request, res: Response) => {
                 features: true,
             },
         });
-        res.status(200).json(listCake);
+        const sales = await prisma.transactionDetail.groupBy({
+            by: ['clothesId'],
+            where: { shipping: { State: 'COMPLETE' } },
+            _sum: { quantity: true, refundedQuantity: true },
+        });
+        const unitsById = new Map(sales.map(({ clothesId, _sum }) => [
+            clothesId, (_sum.quantity ?? 0) - (_sum.refundedQuantity ?? 0),
+        ]));
+        res.status(200).json(listCake.map(item => ({ ...item, unitsSold: unitsById.get(item.id) ?? 0 })));
     } catch (error) {
         console.error('Error fetching clothes list:', error);
         res.status(500).json({ message: 'Internal server error' });
@@ -279,6 +287,7 @@ export const clothesDetail = async (req: Request, res: Response) => {
             return res.status(404).json({ message: 'Clothes not found' });
         }
 
+        const held = await prisma.stockReservation.groupBy({ by: ['stockId'], where: { status:'ACTIVE', stockId: { in: cake.sizes.flatMap(size=>size.stocks.map(stock=>stock.id)) } }, _sum: { quantity:true } });
         // Transform the response to show stock by branch for each size
         const transformedCake = {
             ...cake,
@@ -298,7 +307,7 @@ export const clothesDetail = async (req: Request, res: Response) => {
                         address: stock.branch.address,
                         phone: stock.branch.phone,
                         isActive: stock.branch.isActive,
-                        quantity: stock.quantity, // Stock at this specific branch
+                        quantity: Math.max(0,stock.quantity - (held.find(h=>h.stockId===stock.id)?._sum.quantity||0)), // Unreserved stock at this branch
                     }))
                 };
             })
@@ -457,14 +466,20 @@ export const deleteClothes = async (req: Request, res: Response) => {
 
         // Check if the cake exists before attempting to delete
         const cake = await prisma.clothes.findUnique({
-            where: { id: parseInt(id) }
+            where: { id: parseInt(id) },
+            select: { id: true, name: true, sku: true, _count: { select: {
+                transactionDetails: true, cartItems: true, c2cListings: true, inventory: true, sharedInMessages: true,
+            } } },
         });
 
         if (!cake) {
             return res.status(404).json({ message: 'Clothes not found' });
         }
 
-        // Delete the cake
+        if (cake.sku || Object.values(cake._count).some(count => count > 0)) {
+            return res.status(409).json({ message: 'This item is linked to a SKU or historical records and cannot be deleted.' });
+        }
+        // Only unreferenced, non-SKU records can be deleted from this tool.
         await prisma.clothes.delete({
             where: { id: parseInt(id) }
         });

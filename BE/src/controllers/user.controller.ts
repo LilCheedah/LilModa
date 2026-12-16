@@ -1,3 +1,5 @@
+import { refundEligible, ACTIVE_REFUNDS } from '../services/refund.services';
+import { deliveryView, formatOrderCode } from '../services/fulfillmentPolicy.services';
 export const userTransactionHistory = async (req: Request, res: Response) => {
     if (!req.user) return res.status(401).json({ message: "User not authenticated" });
 
@@ -25,6 +27,15 @@ export const userTransactionHistory = async (req: Request, res: Response) => {
                 }
             },
         });
+
+        const spent = await prisma.pointHistory.findMany({
+            where: { userId, type: 'SPENT_PURCHASE', transactionId: { in: transactions.map(t => t.id) } },
+            select: { transactionId: true, points: true },
+        });
+        const pointsByOrder = new Map<number, number>();
+        for (const entry of spent) if (entry.transactionId !== null) {
+            pointsByOrder.set(entry.transactionId, (pointsByOrder.get(entry.transactionId) || 0) + Math.max(0, -entry.points));
+        }
 
         // Helper to format date and time
         function formatDateTime(date: Date) {
@@ -55,7 +66,8 @@ export const userTransactionHistory = async (req: Request, res: Response) => {
             
             // Map transaction details with refund and comment information
             const items = t.transactionDetails.map(td => {
-                const availableForRefund = td.quantity - td.refundedQuantity;
+                const pendingRefund = td.refunds.some(r=>ACTIVE_REFUNDS.includes(r.status)||r.status==='PENDING');
+                const availableForRefund = pendingRefund ? 0 : td.quantity - td.refundedQuantity;
                 const itemState = td.shipping?.State; // Get state from each transaction detail's shipping
                 
                 // Get refund status for this item
@@ -88,11 +100,18 @@ export const userTransactionHistory = async (req: Request, res: Response) => {
                     originalQuantity: td.quantity,
                     refundedQuantity: td.refundedQuantity,
                     availableForRefund: availableForRefund,
-                    canRefund: availableForRefund > 0 && itemState === 'COMPLETE',
+                    canRefund: availableForRefund > 0 && refundEligible(t,td) && !t.transactionDetails.some(l=>l.refunds.some(r=>ACTIVE_REFUNDS.includes(r.status)) && td.shipping?.type==='PICKUP'),
+                    refundUnavailableReason: t.fulfillmentPolicyVersion!==1 ? 'Refund unavailable for this historical order. Contact support.' : null,
+                    refundCash: td.refundCash,
+                    refundUsedPoints: td.refundUsedPoints,
+                    refundVoucher: td.refundVoucher,
                     refundStatus: refundStatus,
                     latestRefundReason: latestRefund?.reason || null,
                     latestRefundAdminNote: latestRefund?.adminNote || null,
-                    state: itemState, // Add state for each transaction detail
+                    ...deliveryView(t, td.shipping),
+                    ...(td.shipping?.type==='PICKUP' && pendingRefund && itemState==='AWAITING_PICKUP'?{state:'AWAITING_PICKUP',deliveryStatus:'Awaiting Pickup',allowedNextStates:[]}:{}),
+                    deliveryType: td.shipping?.type || null,
+                    deliveryAddress: td.shipping?.address || null,
                     hasCommented: hasCommented,
                     canComment: canComment,
                     userComment: userComment ? {
@@ -113,12 +132,21 @@ export const userTransactionHistory = async (req: Request, res: Response) => {
             }
 
             return {
-                orderId: `#${t.id}`,
+                orderId: formatOrderCode(t.id),
                 detail, // Keep for backward compatibility
                 items, // New detailed item information with individual states
                 date,
                 time,
                 price: formatPrice(t.amount),
+                pointsUsed: pointsByOrder.get(t.id) || 0,
+                method: t.method,
+                paymentStatus: t.paymentStatus,
+                paidAt: t.paidAt,
+                pickupDeadline: t.pickupDeadline,
+                cancellationSettlementPending: t.cancellationSettlementPending,
+                couponCode: t.couponCode,
+                subtotal: t.subtotal,
+                voucherDiscount: t.voucherDiscount,
                 canRefundAny: items.some(item => item.canRefund),
                 canCommentAny: items.some(item => item.canComment),
                 hasCommentedAny: items.some(item => item.hasCommented)
@@ -134,6 +162,8 @@ export const userTransactionHistory = async (req: Request, res: Response) => {
 import { Request, Response } from 'express';
 import { prisma } from '..';
 import { uploadToFirebase, deleteImageFromFirebaseAndPrisma } from '../services/upload.services';
+import { toPublicUser } from '../utils/publicUser';
+import { profilePatch } from '../utils/profilePatch';
 
 export const userProfile = async (req: Request, res: Response) => {
     if (!req.user) return res.status(401).json({ message: "User not authenticated" });
@@ -149,7 +179,7 @@ export const userProfile = async (req: Request, res: Response) => {
                 managedBranch: true
             }
         });
-        res.status(200).json({message: "User Profile: ", user: user});
+        res.status(200).json({message: "User Profile: ", user: toPublicUser(user)});
     } catch (error) {
         res.status(500).json({ message: 'Internal server error' });
     }
@@ -159,7 +189,11 @@ export const userUpdate = async (req: Request, res: Response) => {
     if (!req.user) return res.status(401).json({ message: "User not authenticated" });
 
     const userId = req.user.id;
-    
+    let updateData: Record<string, string | number>;
+    try { updateData = profilePatch(req.body); }
+    catch (error) { return res.status(400).json({message: (error as Error).message}); }
+    const files = req.files as { avatar?: Express.Multer.File[] } | undefined;
+    if (!Object.keys(updateData).length && !files?.avatar?.length) return res.status(400).json({message: 'No profile changes supplied'});
     try {
         // Get current user to check if they have an existing avatar
         const currentUser = await prisma.user.findUnique({
@@ -170,10 +204,7 @@ export const userUpdate = async (req: Request, res: Response) => {
             return res.status(404).json({ message: "User not found" });
         }
 
-        let updateData: any = { ...req.body };
-
         // Handle avatar upload if file is provided
-        const files = req.files as { avatar?: Express.Multer.File[] };
         if (files && files.avatar && files.avatar.length > 0) {
             const avatarFile = files.avatar[0];
             
@@ -217,68 +248,15 @@ export const userUpdate = async (req: Request, res: Response) => {
             data: updateData
         });
 
-        res.status(200).json({message: "User updated successfully", user: user});
+        res.status(200).json({message: "User updated successfully", user: toPublicUser(user)});
     } catch (error) {
         console.error('Error updating user:', error);
         res.status(500).json({ message: 'Internal server error' });
     }
 }
 
-// Deduct points from user account (for payment completion)
+// Retired: only checkout/IPN/Refund may settle Points atomically.
 export const deductPoints = async (req: Request, res: Response) => {
-    if (!req.user) return res.status(401).json({ message: "User not authenticated" });
-
-    const { pointsUsed, orderId } = req.body;
-
-    if (!pointsUsed || pointsUsed <= 0) {
-        return res.status(400).json({ message: "Invalid points amount" });
-    }
-
-    try {
-        const userId = req.user.id;
-
-        // Get current user points
-        const user = await prisma.user.findUnique({
-            where: { id: userId },
-            select: { points: true }
-        });
-
-        if (!user) {
-            return res.status(404).json({ message: "User not found" });
-        }
-
-        if (user.points < pointsUsed) {
-            return res.status(400).json({ message: "Insufficient points" });
-        }
-
-        // Deduct points from user account
-        await prisma.user.update({
-            where: { id: userId },
-            data: {
-                points: {
-                    decrement: pointsUsed
-                }
-            }
-        });
-
-        // Create point history record
-        await prisma.pointHistory.create({
-            data: {
-                userId: userId,
-                points: -pointsUsed, // Negative for spending
-                type: 'SPENT_PURCHASE',
-                description: `Points used for payment - Order #${orderId || 'Unknown'}`,
-                transactionId: orderId ? parseInt(orderId) : null
-            }
-        });
-
-        res.status(200).json({
-            message: "Points deducted successfully",
-            pointsDeducted: pointsUsed
-        });
-
-    } catch (error) {
-        console.error('Error deducting points:', error);
-        res.status(500).json({ message: 'Internal server error' });
-    }
-}
+    if (!req.user) return res.status(401).json({ message: 'User not authenticated' });
+    return res.status(410).json({ code: 'POINTS_ENDPOINT_RETIRED', message: 'Points are settled automatically through checkout. Refresh your order.' });
+};

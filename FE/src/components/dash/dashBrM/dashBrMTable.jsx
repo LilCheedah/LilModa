@@ -1,9 +1,12 @@
+import { useAdminList } from "../dashHeader";
+import { displayStore } from '../../../utils/deliveryStatus';
 import React, { useEffect, useState } from 'react';
 import { IoPencil, IoTrashOutline, IoLocationOutline } from 'react-icons/io5';
 import axiosInstance from '../../../configs/axiosInstance';
 import toast from 'react-hot-toast';
 
 const DashBrMTable = ({ onEditBranch, sortOrder, filterStatus }) => {
+    const { matches, compare, asc, change } = useAdminList();
     const [branches, setBranches] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
@@ -27,19 +30,19 @@ const DashBrMTable = ({ onEditBranch, sortOrder, filterStatus }) => {
     };
 
     const handleDelete = async (branchId) => {
-        if (!confirm('Are you sure you want to delete this branch?')) return;
+        if (!confirm('Deactivate this branch? Existing records stay linked.')) return;
         
         try {
-            await axiosInstance.delete(`/branche/${branchId}`);
-            toast.success('Branch deleted successfully');
+            await axiosInstance.put(`/branch/${branchId}`, { isActive: false });
+            toast.success('Branch deactivated');
             fetchBranches(); // Refresh list
         } catch (err) {
-            toast.error('Failed to delete branch');
+            toast.error('Failed to deactivate branch');
         }
     };
 
     // Filter/sort branches
-    let filteredBranches = [...branches];
+    let filteredBranches = branches.filter(b => matches(b.id,b.code,...Object.values(displayStore(b))));
     
     // Filter by status
     if (filterStatus === 'active') {
@@ -77,18 +80,19 @@ const DashBrMTable = ({ onEditBranch, sortOrder, filterStatus }) => {
                         </tr>
                     </thead>
                     <tbody>
-                        {filteredBranches.map((branch) => (
-                            <tr key={branch.id} className="border-b last:border-b-0 hover:bg-gray-50">
+                        {filteredBranches.map((branch) => {
+                            const store = displayStore(branch);
+                            return <tr key={branch.id} className="border-b last:border-b-0 hover:bg-gray-50">
                                 <td className="py-4 font-semibold">{branch.id}</td>
                                 <td className="py-4">{branch.code || 'N/A'}</td>
                                 <td className="py-4">
                                     <div className="flex items-center">
                                         <IoLocationOutline className="mr-2 text-orange-500" />
-                                        {branch.name}
+                                        {store.name}
                                     </div>
                                 </td>
-                                <td className="py-4 text-sm text-gray-600">{branch.address || 'N/A'}</td>
-                                <td className="py-4 text-sm">{branch.phone || 'N/A'}</td>
+                                <td className="py-4 text-sm text-gray-600">{store.address || 'N/A'}</td>
+                                <td className="py-4 text-sm">{store.phone || 'N/A'}</td>
                                 <td className="py-4">
                                     <span className={`px-3 py-1 text-sm rounded-full ${getStatusClass(branch.isActive)}`}>
                                         {branch.isActive ? 'Active' : 'Inactive'}
@@ -104,12 +108,12 @@ const DashBrMTable = ({ onEditBranch, sortOrder, filterStatus }) => {
                                         <IoTrashOutline 
                                             onClick={() => handleDelete(branch.id)}
                                             className="cursor-pointer text-red-500 hover:text-red-700 text-lg" 
-                                            title="Delete branch"
+                                            title="Deactivate branch"
                                         />
                                     </div>
                                 </td>
-                            </tr>
-                        ))}
+                            </tr>;
+                        })}
                     </tbody>
                 </table>
             )}

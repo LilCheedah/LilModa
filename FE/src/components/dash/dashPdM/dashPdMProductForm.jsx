@@ -1,14 +1,15 @@
+import { displayStore } from '../../../utils/deliveryStatus';
 import React, { useState, useEffect, useRef } from 'react';
 import { IoClose, IoCloudUploadOutline, IoAdd } from 'react-icons/io5';
 import axiosInstance from '../../../configs/axiosInstance';
 
 const sizeLabels = ['S', 'M', 'L', 'XL', '2XL'];
 
-const DashPdMProductForm = ({ mode, product, onClose }) => {
+const DashPdMProductForm = ({ mode, product, onClose, onSaved }) => {
     const isEditMode = mode === 'edit';
     const [name, setName] = useState(isEditMode && product ? product.name : '');
     const [price, setPrice] = useState(isEditMode && product ? product.price : '');
-    const [categoryId, setCategoryId] = useState(isEditMode && product ? product.categoryId : '');
+    const [categoryId, setCategoryId] = useState(isEditMode && product ? (product.category?.name || String(product.categoryId || '')) : '');
     const [branchCode, setBranchCode] = useState(isEditMode && product ? product.branchCode : '');
     const [showCategoryList, setShowCategoryList] = useState(false);
     const [showBranchList, setShowBranchList] = useState(false);
@@ -20,8 +21,8 @@ const DashPdMProductForm = ({ mode, product, onClose }) => {
     const [mainImage, setMainImage] = useState(null);
     const [extraImages, setExtraImages] = useState([]);
     const [sizes, setSizes] = useState(isEditMode && product ? (product.sizes || sizeLabels.map(label => ({ label, quantity: 0 }))) : sizeLabels.map(label => ({ label, quantity: 0 })));
-    const [materials, setMaterials] = useState('');
-    const [information, setInformation] = useState('');
+    const [materials, setMaterials] = useState(product?.material || '');
+    const [information, setInformation] = useState(product?.information || '');
     const [categories, setCategories] = useState([]);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState('');
@@ -43,7 +44,7 @@ const DashPdMProductForm = ({ mode, product, onClose }) => {
         const fetchBranches = async () => {
             try {
                 const res = await axiosInstance.get('/branch/list');
-                setBranches(res.data);
+                setBranches(res.data.map(branch => ({ ...branch, ...displayStore(branch) })));
             } catch (err) {
                 setBranches([]);
             }
@@ -62,6 +63,7 @@ const DashPdMProductForm = ({ mode, product, onClose }) => {
     };
 
     const handleSizeChange = (label, value) => {
+        if (isEditMode) return;
         setSizes(sizes.map(s => s.label === label ? { ...s, quantity: Number(value) || 0 } : s));
     };
 
@@ -76,12 +78,21 @@ const DashPdMProductForm = ({ mode, product, onClose }) => {
         e.preventDefault();
         setError('');
         setSuccess('');
-        if (!name || !price || !categoryId || !description || !mainImage || sizes.every(s => !s.quantity) || !branchCode) {
+        if (!name.trim() || !Number.isFinite(Number(price)) || Number(price) <= 0 || !categoryId || !description || (!isEditMode && (!mainImage || !extraImages.length || sizes.every(s => !s.quantity) || !branchCode))) {
             setError('Please fill all required fields, including price, and upload main image.');
             return;
         }
         setLoading(true);
         try {
+            if (isEditMode) {
+                const category = categories.find(c => c.name === categoryId || String(c.id) === categoryId);
+                if (!category) { setError('Select an existing category.'); return; }
+                await axiosInstance.put(`/clothes/update/${product.id}`, { name: name.trim(), price: Number(price), description,
+                    material: materials, information, categoryId: category.id, features: features.map(value => ({ value })) });
+                onSaved?.();
+                onClose();
+                return;
+            }
             const formData = new FormData();
             formData.append('name', name);
             formData.append('price', price);
@@ -105,15 +116,16 @@ const DashPdMProductForm = ({ mode, product, onClose }) => {
             formData.append('information', information);
             formData.append('branchCode', branchCode);
             await axiosInstance.post('/clothes/create', formData, {
-                headers: { 'Content-Type': 'multipart/form-data' }
+                headers: { 'Content-Type': undefined }
             });
+            onSaved?.();
             setSuccess('Product added successfully!');
             setTimeout(() => {
                 setSuccess('');
                 onClose();
             }, 1200);
         } catch (err) {
-            setError('Failed to add product.');
+            setError(err.response?.data?.message || 'Failed to save product.');
         } finally {
             setLoading(false);
         }
@@ -121,10 +133,11 @@ const DashPdMProductForm = ({ mode, product, onClose }) => {
 
     return (
         <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50">
-            <form onSubmit={handleSubmit} className="bg-[#F7F3EC] rounded-2xl shadow-lg p-8 w-full max-w-4xl relative">
+            <form onSubmit={handleSubmit} className="bg-[#F7F3EC] rounded-2xl shadow-lg p-8 w-full max-w-4xl relative max-h-[90vh] overflow-y-auto">
                 <button type="button" onClick={onClose} className="absolute top-4 right-4 text-2xl text-gray-500 hover:text-gray-800"><IoClose /></button>
                 <h2 className="text-2xl font-bold mb-6 text-center">{isEditMode ? 'Edit products' : 'Add new product'}</h2>
 
+                {isEditMode && <p className="mb-4 text-sm">Edit product details. Sizes, stock and images stay unchanged.</p>}
                 <div className="grid grid-cols-2 gap-x-8 gap-y-4">
                     {/* left col */}
                     <div>
@@ -196,11 +209,11 @@ const DashPdMProductForm = ({ mode, product, onClose }) => {
                         <div className='grid grid-cols-2 gap-4 '>
                         <div className='block'>
                             <label className="text-sm font-medium">Main Image *</label>
-                            <input type="file" accept="image/*" onChange={handleMainImageChange} className="mt-1 w-full p-3 rounded-lg bg-[#E5DACE]" />
+                            <input type="file" disabled={isEditMode} accept="image/*" onChange={handleMainImageChange} className="mt-1 w-full p-3 rounded-lg bg-[#E5DACE]" />
                         </div>
                         <div className='block'>
                             <label className="text-sm font-medium">Extra Images</label>
-                            <input type="file" accept="image/*" multiple onChange={handleExtraImagesChange} className="mt-1 w-full p-3 rounded-lg bg-[#E5DACE]" />
+                            <input type="file" disabled={isEditMode} accept="image/*" multiple onChange={handleExtraImagesChange} className="mt-1 w-full p-3 rounded-lg bg-[#E5DACE]" />
                         </div>
                         </div>
                         <label className="mt-4 block text-sm font-medium">Size *</label>
@@ -228,7 +241,7 @@ const DashPdMProductForm = ({ mode, product, onClose }) => {
                                     setBranchCode(e.target.value);
                                     setShowBranchList(true);
                                 }}
-                                onFocus={() => setShowBranchList(true)}
+                                onFocus={() => !isEditMode && setShowBranchList(true)}
                                 onBlur={() => setTimeout(() => setShowBranchList(false), 150)}
                                 placeholder="Type or select branch"
                                 autoComplete="off"
@@ -236,7 +249,7 @@ const DashPdMProductForm = ({ mode, product, onClose }) => {
                             {showBranchList && branches.length > 0 && (
                                 <div className="absolute z-20 left-0 right-0 bg-white border border-gray-200 rounded-lg shadow-lg mt-1 max-h-48 overflow-auto">
                                     {branches
-                                        .filter(branch => branch.name.toLowerCase().includes(branchCode.toLowerCase()))
+                                        .filter(branch => [branch.name, branch.code].some(value => value?.toLowerCase().includes(branchCode.toLowerCase())))
                                         .map(branch => (
                                             <div
                                                 key={branch.code}
@@ -250,7 +263,7 @@ const DashPdMProductForm = ({ mode, product, onClose }) => {
                                                 {branch.code} - {branch.name}
                                             </div>
                                         ))}
-                                    {branches.filter(branch => branch.name.toLowerCase().includes(branchCode.toLowerCase())).length === 0 && (
+                                    {branches.filter(branch => [branch.name, branch.code].some(value => value?.toLowerCase().includes(branchCode.toLowerCase()))).length === 0 && (
                                         <div className="px-4 py-2 text-gray-400">No matches</div>
                                     )}
                                 </div>

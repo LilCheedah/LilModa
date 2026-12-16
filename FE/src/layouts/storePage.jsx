@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { catalogRepresentatives, catalogVariant, isDiscoverable, shopProductName, sortByColourCoverage, readRecentlyViewed } from "../utils/catalogVariants";
+import React, { useState, useEffect, useRef } from "react";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import Header from "../components/header";
 import Footer from "../components/footer";
 import middle from "../assets/store/middle.png";
@@ -15,29 +16,120 @@ import axiosInstance from '../configs/axiosInstance';
 import { HiOutlineSparkles,HiSparkles } from "react-icons/hi2";
 import VirtualTryOn from '../components/VirtualTryOn';
 
+const sortOptions = [
+  ["best", "Best sellers"], ["price-up", "Price: low to high"],
+  ["price-down", "Price: high to low"], ["oldest", "Oldest"], ["newest", "Newest"],
+];
+const priceRanges = [[0, 200000], [201000, 300000], [301000, 400000], [401000, 500000]];
+const sizes = ["S", "M", "L", "XL", "2XL"];
+
+function ShopMenu({ label, options, selected, onSelect, openMenu, setOpenMenu, multiple = false }) {
+  const open = openMenu === label;
+
+  return (
+    <div className="relative" onBlur={event => {
+      if (open && !event.currentTarget.contains(event.relatedTarget)) setOpenMenu(null);
+    }} onKeyDown={event => {
+      if (open && event.key === "Escape") {
+        event.stopPropagation();
+        event.currentTarget.querySelector("button").focus();
+        setOpenMenu(null);
+      }
+    }}>
+      <button type="button" aria-expanded={open} aria-controls={`shop-${label}-options`}
+        onClick={() => setOpenMenu(open ? null : label)}
+        className={`flex min-h-10 min-w-[6rem] items-center justify-between gap-3 rounded-full border px-4 font-semibold ${selected.some(value => value !== "" && value !== -1)
+          ? "border-[#434237] bg-[#434237] text-white"
+          : "border-[#BFAF92] text-[#434237] hover:bg-[#fffaf1]"}`}>
+        {label}{selected.some(value => value !== "" && value !== -1) ? ` (${selected.length})` : ""}<span aria-hidden="true">⌄</span>
+      </button>
+      <fieldset id={`shop-${label}-options`} hidden={!open}
+        className="absolute left-0 z-20 top-full w-max min-w-full max-w-[70vw] space-y-1 rounded-xl border border-[#BFAF92] bg-[#fffaf1] p-2 text-[#434237] shadow-lg">
+        <legend className="sr-only">{label}</legend>
+        {options.map(([value, title]) => {
+          const checked = selected.includes(value);
+          return (
+            <label key={value} onMouseDown={event => {
+              // Keep focus inside the dropdown until label text activates its input.
+              if (event.target === event.currentTarget) event.preventDefault();
+            }} className={`flex min-h-11 cursor-pointer items-center gap-3 rounded-md px-4 py-2.5 ${checked
+              ? "bg-[#E6DAC4] font-semibold" : "hover:bg-[#FAF5EA]"}`}>
+              <input type={multiple ? "checkbox" : "radio"} name={`shop-${label}`}
+                checked={checked} onChange={() => onSelect(value)} className="accent-[#434237]" />
+              {title}
+            </label>
+          );
+        })}
+      </fieldset>
+    </div>
+  );
+}
+
+// The first eight default Shop cards use verified colour variants, not replacement assets.
+const shopCoverColours = {
+  "08129_00": "pink",
+  "14531_00": "green",
+  "03493_00": "white",
+  "11412_00": "blue",
+  "03527_00": "orange",
+  "02304_00": "purple",
+  "11050_00": "brown",
+  "05898_00": "black",
+};
+
 const FashionTemplate = () => {
   // ============================================================================
   // HOOKS & STATE
   // ============================================================================
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const { key: navigationKey } = useLocation();
+  const urlQuery = searchParams.get("q");
 
   // UI State
-  const [openSections, setOpenSections] = useState({});
   const [showVirtualTryOn, setShowVirtualTryOn] = useState(false);
   const [selectedProduct, setSelectedProduct] = useState(null);
 
   // Filter State
-  const [priceRange, setPriceRange] = useState([0, 1000000]);
+  const [openMenu, setOpenMenu] = useState(null);
+  const [sort, setSort] = useState("");
+  const [priceIndex, setPriceIndex] = useState(-1);
+  const priceRange = priceRanges[priceIndex];
   const [selectedCategory, setSelectedCategory] = useState("NEW");
   const [selectedSizes, setSelectedSizes] = useState([]);
   const [showOnlyAvailable, setShowOnlyAvailable] = useState(false);
 
   // Search State
-  const [searchTerm, setSearchTerm] = useState("");
+  const [searchTerm, setSearchTerm] = useState(urlQuery ?? "");
   const [isAiSearchMode, setIsAiSearchMode] = useState(false);
+  const [aiProducts, setAiProducts] = useState([]);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState(false);
+  const query = searchTerm.trim();
+  const invalidAiQuery = isAiSearchMode && Boolean(query) &&
+    (!/^[a-z\d\p{P}\s]+$/iu.test(query) || !/[a-z]/i.test(query));
+  const useAiResults = isAiSearchMode && Boolean(query) && !invalidAiQuery;
 
   // Data State
   const [products, setProducts] = useState([]);
+  const recentSlider = useRef(null);
+  const [recentHistory, setRecentHistory] = useState(readRecentlyViewed);
+  useEffect(() => {
+    const refreshRecent = () => setRecentHistory(readRecentlyViewed());
+    window.addEventListener('pageshow', refreshRecent);
+    window.addEventListener('storage', refreshRecent);
+    return () => {
+      window.removeEventListener('pageshow', refreshRecent);
+      window.removeEventListener('storage', refreshRecent);
+    };
+  }, []);
+  const recentProducts = recentHistory.map(({ id }) => products.find(product =>
+    product.id === id && isDiscoverable(product)
+  )).filter(Boolean);
+  const scrollRecent = direction => {
+    const slider = recentSlider.current;
+    slider?.scrollBy({ left: direction * slider.clientWidth, behavior: 'smooth' });
+  };
   const [categories, setCategories] = useState(["NEW"]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -74,25 +166,60 @@ const FashionTemplate = () => {
     fetchProducts();
   }, []);
 
+  useEffect(() => {
+    setSearchTerm(urlQuery ?? "");
+    setIsAiSearchMode(false);
+    setSelectedCategory("NEW");
+    setPriceIndex(-1);
+    setSort("");
+    setOpenMenu(null);
+    setSelectedSizes([]);
+  }, [navigationKey, urlQuery]);
+
+  useEffect(() => {
+    if (!useAiResults) return;
+
+    const controller = new AbortController();
+    setAiLoading(true);
+    setAiError(false);
+    const timer = setTimeout(async () => {
+      try {
+        const res = await axiosInstance.post('/search/semantic-search', { query }, {
+          signal: controller.signal,
+        });
+        if (!controller.signal.aborted) setAiProducts(res.data);
+      } catch {
+        if (!controller.signal.aborted) setAiError(true);
+      } finally {
+        if (!controller.signal.aborted) setAiLoading(false);
+      }
+    }, 800);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [query, useAiResults]);
+
   // ============================================================================
   // COMPUTED VALUES
   // ============================================================================
-  const filteredProducts = products.filter((product) => {
+  const matchingProducts = catalogRepresentatives((useAiResults && !aiError ? aiProducts : products).filter((product) => {
+    if (!isDiscoverable(product)) return false;
     // Text search (skip if AI mode)
-    if (!isAiSearchMode && searchTerm && !product.name.toLowerCase().includes(searchTerm.toLowerCase())) {
+    if ((!useAiResults || aiError) && query && !product.name.toLowerCase().includes(query.toLowerCase())) {
       return false;
     }
 
     // Category filter
     if (selectedCategory !== "NEW") {
-      const categoryName = product.category?.name?.toLowerCase() || "";
-      if (!categoryName.includes(selectedCategory.toLowerCase())) {
+      const categoryName = product.category?.name;
+      if (!categoryName?.toLowerCase().includes(selectedCategory.toLowerCase())) {
         return false;
       }
     }
 
-    // Price range filter
-    if (product.price < priceRange[0] || product.price > priceRange[1]) {
+    if (priceRange && (product.price < priceRange[0] || product.price > priceRange[1])) {
       return false;
     }
 
@@ -107,16 +234,40 @@ const FashionTemplate = () => {
       }
     }
 
-    // Availability filter
-    if (showOnlyAvailable) {
-      const totalStock = (product.sizes || []).reduce((sum, size) => sum + size.quantity, 0);
-      if (totalStock === 0) {
-        return false;
-      }
-    }
-
+    if (showOnlyAvailable && !(product.sizes || []).some(size => size.quantity > 0)) return false;
     return true;
-  });
+  }));
+  const defaultProducts = useAiResults && !aiError ? matchingProducts : sortByColourCoverage(matchingProducts, products);
+  const salesByStyle = new Map();
+  if (sort === "best") {
+    for (const product of products) {
+      const style = catalogVariant(product)?.family ?? product.id;
+      salesByStyle.set(style, (salesByStyle.get(style) ?? 0) + (product.unitsSold ?? 0));
+    }
+  }
+  const sales = product => salesByStyle.get(catalogVariant(product)?.family ?? product.id) ?? 0;
+  const date = product => new Date(product.createdAt).getTime();
+  const comparators = {
+    best: (a, b) => sales(b) - sales(a),
+    "price-up": (a, b) => a.price - b.price,
+    "price-down": (a, b) => b.price - a.price,
+    oldest: (a, b) => date(a) - date(b) || a.id - b.id,
+    newest: (a, b) => date(b) - date(a) || b.id - a.id,
+  };
+  const useShopCovers = !sort && !query && selectedCategory === "NEW" &&
+    !priceRange && !selectedSizes.length && !showOnlyAvailable;
+  const filteredProducts = sort ? [...defaultProducts].sort(comparators[sort]) :
+    useShopCovers ? defaultProducts.map((product, index) => {
+      const family = catalogVariant(product)?.family;
+      const colour = shopCoverColours[family];
+      if (index >= 8 || !colour) return product;
+      return products.find(candidate => {
+        const variant = catalogVariant(candidate);
+        return variant?.family === family && variant.colour === colour &&
+          candidate.mainImg?.url && isDiscoverable(candidate) &&
+          !candidate.description?.includes("not the selected color");
+      }) ?? product;
+    }) : defaultProducts;
 
   // ============================================================================
   // UTILITY FUNCTIONS
@@ -133,46 +284,6 @@ const FashionTemplate = () => {
     setSelectedCategory(category);
   };
 
-  const toggleSection = (section) => {
-    setOpenSections((prev) => ({
-      ...prev,
-      [section]: !prev[section],
-    }));
-  };
-
-  const performAiSearch = async (query) => {
-    if (!query.trim()) return;
-
-    setLoading(true);
-    setError("");
-    try {
-      const res = await axiosInstance.post('/search/semantic-search', { query });
-      setProducts(res.data);
-    } catch (err) {
-      setError("AI search failed. Please try again.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleSearchChange = (e) => {
-    const value = e.target.value;
-    setSearchTerm(value);
-
-    if (isAiSearchMode && value) {
-      // Debounce AI search
-      clearTimeout(window.aiSearchTimeout);
-      window.aiSearchTimeout = setTimeout(() => {
-        performAiSearch(value);
-      }, 800);
-    }
-  };
-
-  // ============================================================================
-  // RENDER
-  // ============================================================================
-  
-  
   return (
     <div className="relative-container noise-overlay min-h-screen flex flex-col">
       <Header />
@@ -246,8 +357,7 @@ const FashionTemplate = () => {
           <blockquote className=" font-Jsans font-medium text-[#434237] text-2xl leading-[50px]">
             <p className="text-[128px] font-jokey">“</p>
             <p>
-              Donec quam felis, ultricies nec, pellentesque eu, pretium quis, sem.
-              Nulla consequat massa quis enim.
+              Find your everyday favorites. Explore simple pieces and make them your own.
             </p>
           </blockquote>
           <div className="flex justify-center mt-auto ">
@@ -290,7 +400,7 @@ const FashionTemplate = () => {
             <div className="space-y-0">
               <button
                 onClick={() => handleCategoryClick('NEW')}
-                className={`block w-full text-left py-1.5 text-sm transition-colors ${
+                className={`block w-full text-left py-1.5 text-[0.9625rem] transition-colors ${
                   selectedCategory === 'NEW'
                     ? 'font-normal text-[#434237]'
                     : 'text-[#8B7355] hover:text-[#434237]'
@@ -300,13 +410,13 @@ const FashionTemplate = () => {
               </button>
               <button
                 onClick={() => handleCategoryClick('NEW')}
-                className="block w-full text-left py-1.5 text-sm text-[#8B7355] hover:text-[#434237]"
+                className="block w-full text-left py-1.5 text-[0.9625rem] text-[#8B7355] hover:text-[#434237]"
               >
                 New Arrivals
               </button>
               <button
                 onClick={() => handleCategoryClick('BEST SELLERS')}
-                className={`block w-full text-left py-1.5 text-sm transition-colors ${
+                className={`block w-full text-left py-1.5 text-[0.9625rem] transition-colors ${
                   selectedCategory === 'BEST SELLERS'
                     ? 'font-normal text-[#434237]'
                     : 'text-[#8B7355] hover:text-[#434237]'
@@ -314,28 +424,28 @@ const FashionTemplate = () => {
               >
                 Finish Samples
               </button>
-              <button className="block w-full text-left py-1.5 text-sm text-[#8B7355] hover:text-[#434237]">
+              <button className="block w-full text-left py-1.5 text-[0.9625rem] text-[#8B7355] hover:text-[#434237]">
                 Quick Ship
               </button>
             </div>
 
             {/* Categories Section */}
             <div>
-              <h3 className="font-normal text-sm mb-2 text-[#434237]">Categories</h3>
+              <h3 className="font-normal text-[0.9625rem] mb-2 text-[#434237]">Categories</h3>
               <div className="space-y-0">
-                {categories.slice(1).map((category, index) => (
+                {categories.slice(1).filter(category => products.some(product =>
+                  product.category?.name === category && isDiscoverable(product)
+                )).map((category, index) => (
                   <button
                     key={index}
                     onClick={() => handleCategoryClick(category)}
-                    className={`block w-full text-left py-1.5 pl-4 text-sm transition-colors relative ${
+                    aria-pressed={selectedCategory === category}
+                    className={`block w-full rounded-md py-1.5 pl-4 text-left text-[0.9625rem] transition-colors ${
                       selectedCategory === category
-                        ? 'font-normal text-[#434237]'
-                        : 'text-[#8B7355] hover:text-[#434237]'
+                        ? 'bg-[#BFAF92] font-semibold text-[#25241e]'
+                        : 'text-[#8B7355] hover:bg-[#BFAF92]/30 hover:text-[#434237]'
                     }`}
                   >
-                    { selectedCategory === category && (
-                      <span className="absolute left-0 top-1/2 -translate-y-1/2 w-2 h-2 bg-black rounded-full"></span>
-                    )}
                     {category}
                   </button>
                 ))}
@@ -344,12 +454,12 @@ const FashionTemplate = () => {
 
             {/* Collections */}
             <div>
-              <h3 className="font-normal text-sm mb-2 text-[#434237]">Collections</h3>
+              <h3 className="font-normal text-[0.9625rem] mb-2 text-[#434237]">Collections</h3>
               <div className="space-y-0">
-                <button className="block w-full text-left py-1.5 text-sm text-[#8B7355] hover:text-[#434237]">
+                <button className="block w-full text-left py-1.5 text-[0.9625rem] text-[#8B7355] hover:text-[#434237]">
                   Featured
                 </button>
-                <button className="block w-full text-left py-1.5 text-sm text-[#8B7355] hover:text-[#434237]">
+                <button className="block w-full text-left py-1.5 text-[0.9625rem] text-[#8B7355] hover:text-[#434237]">
                   Seasonal
                 </button>
               </div>
@@ -357,115 +467,53 @@ const FashionTemplate = () => {
           </aside>
 
           {/* Main Content Area */}
-          <div className="flex-1 border-t border-[#434237] text-sm font-normal">
-            {/* Top Header */}
-            <div className="flex items-start justify-between my-2">
-              <div className="flex items-center gap-2">
-                <h1 className="text-2xl text-gray-800">
-                  {selectedCategory === 'NEW' ? 'All Products' : selectedCategory}
-                </h1>
-                <span className="text-sm text-gray-500 mt-2">{filteredProducts.length}</span>
+          <div className="flex-1 border-t border-[#434237] text-[0.9625rem] font-normal">
+            <h1 className="my-3 text-[1.65rem] text-[#434237]">
+              {selectedCategory === 'NEW' ? 'All Products' : selectedCategory}
+            </h1>
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap gap-2">
+                <ShopMenu label="Sort" options={[["", "Default"], ...sortOptions]}
+                  selected={[sort]} onSelect={setSort}
+                  openMenu={openMenu} setOpenMenu={setOpenMenu} />
+                <ShopMenu label="Price" options={[[-1, "Any price"], ...priceRanges.map(([min, max], index) => [
+                  index, `${min.toLocaleString("vi-VN")}–${formatVND(max)}`,
+                ])]} selected={[priceIndex]} onSelect={setPriceIndex}
+                  openMenu={openMenu} setOpenMenu={setOpenMenu} />
+                <ShopMenu label="Size" multiple options={sizes.map(size => [size, size])}
+                  selected={selectedSizes} onSelect={size => setSelectedSizes(current => current.includes(size)
+                    ? current.filter(value => value !== size) : [...current, size])}
+                  openMenu={openMenu} setOpenMenu={setOpenMenu} />
               </div>
-              <div className="flex flex-col items-end gap-3">
-                <div className="flex items-center gap-6">
-                  {/* Search Box */}
-                  <div className="flex  items-center bg-transparent border border-[#434237] px-4 py-2 rounded-full">
-                    <input
-                      type="text"
-                      placeholder={isAiSearchMode ? "AI Search..." : "Search"}
-                      className="bg-transparent text-gray-700  focus:outline-none w-48 ml-2 text-sm"
-                      value={searchTerm}
-                      onChange={handleSearchChange}
-                    />
-                    <button
-                      onClick={() => {
-                        setIsAiSearchMode(!isAiSearchMode);
-                        setSearchTerm("");
-                      }}
-                      className={`ml-2 px-2 py-1 text-xl transition-colors rounded-full ${
-                        isAiSearchMode 
-                          ? 'bg-[#BFAF92] text-[#434237] border border-[#434237] hover:bg-gray-200' 
-                          : 'bg-[#BFAF92] text-white border border-white hover:bg-gray-200'
-                      }`}
-                      title={isAiSearchMode ? "Switch to Normal Search" : "Switch to AI Search"}
-                    >
-                      {isAiSearchMode ? <HiSparkles /> : <HiOutlineSparkles />}
-                    </button>
-                  </div>
-
-                  {/* Filter Button */}
-                  <button 
-                    onClick={() => toggleSection('filters')}
-                    className="flex items-center gap-2 text-sm text-gray-700 hover:text-black"
-                  >
-                    <span>+ Filter</span>
-                  </button>
-
-                  {/* View Options */}
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm text-gray-700">View:</span>
-                    <button className="px-2 py-1 text-sm text-gray-700 hover:text-black">S</button>
-                    <button className="px-2 py-1 text-sm text-gray-700 hover:text-black">M</button>
-                    <button className="px-2 py-1 text-sm font-semibold text-black">L</button>
-                  </div>
-                </div>
-              
-                {/* Advanced Filters - Collapsible */}
-                {openSections['filters'] && (
-                  <div className="w-full font-normal">
-                    <div className="grid grid-cols-2 gap-8">
-                      {/* Price Range Filter */}
-                      <div>
-                        <h3 className="text-sm mb-2">Price Range</h3>
-                        <div className="space-y-2">
-                          <input
-                            type="range"
-                            min="0"
-                            max="1000000"
-                            step="10000"
-                            value={priceRange[1]}
-                            onChange={(e) => setPriceRange([0, parseInt(e.target.value)])}
-                            className="w-full"
-                          />
-                          <div className="text-xs text-gray-600">
-                            {formatVND(priceRange[0])} - {formatVND(priceRange[1])}
-                          </div>
-                        </div>
-                      </div>
-                      {/* Size Filter */}
-                      <div>
-                        <h3 className="text-sm  mb-2">Size</h3>
-                        <div className="flex flex-wrap gap-2">
-                          {["S", "M", "L", "XL", "2XL"].map((size) => (
-                            <button
-                              key={size}
-                              onClick={() => {
-                                setSelectedSizes(prev => 
-                                  prev.includes(size) 
-                                    ? prev.filter(s => s !== size)
-                                    : [...prev, size]
-                                );
-                              }}
-                              className={`px-3 py-1 text-sm transition ${
-                                selectedSizes.includes(size)
-                                  ? 'bg-[#BFAF92] text-white border-[#BFAF92]'
-                                  : 'border-gray-300 text-gray-700 hover:bg-gray-100'
-                              }`}
-                            >
-                              {size}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )}
+              <div className={`flex w-full max-w-sm flex-1 basis-48 items-center gap-2 rounded-full border px-3 py-1.5 transition-colors ${isAiSearchMode
+                ? 'border-[#87613d] bg-[#fffaf1] ring-2 ring-[#b39471]/70 shadow-sm'
+                : 'border-[#434237] focus-within:ring-2 focus-within:ring-[#BFAF92]'}`}>
+                <input type="search" aria-label={isAiSearchMode ? "AI Search" : "Search"}
+                  autoFocus={searchParams.get("focus") === "search"}
+                  placeholder={isAiSearchMode ? "Search in English…" : "Search by product name"}
+                  className="min-w-0 flex-1 bg-transparent px-2 py-1 text-[#434237] outline-none lg:w-48"
+                  value={searchTerm} onChange={event => setSearchTerm(event.target.value)} />
+                <button type="button" aria-label="AI Search mode" aria-pressed={isAiSearchMode}
+                  onClick={() => setIsAiSearchMode(active => !active)}
+                  className={`flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1.5 font-semibold transition-colors focus-visible:outline focus-visible:outline-2 ${isAiSearchMode
+                    ? 'bg-[#664529] text-[#fffaf1] shadow-sm'
+                    : 'border border-[#BFAF92] text-[#434237] hover:bg-[#fffaf1]'}`}>
+                  {isAiSearchMode
+                    ? <HiSparkles className="text-lg motion-safe:animate-pulse" aria-hidden="true" />
+                    : <HiOutlineSparkles className="text-lg" aria-hidden="true" />}
+                  <span>AI</span>
+                </button>
               </div>
             </div>
 
+            {invalidAiQuery && <p role="status" className="mb-4">Enter your AI search in English.</p>}
+            {useAiResults && aiError && (
+              <p role="status" className="mb-4">AI search unavailable. Showing product-name matches.</p>
+            )}
+
             {/* Product Grid */}
             <div className="grid grid-cols-2 md:grid-cols-4 gap-6">
-              {loading ? (
+              {invalidAiQuery ? null : (loading || (useAiResults && aiLoading)) ? (
                 <div className="col-span-4 text-center text-xl text-gray-500 py-12">Loading...</div>
               ) : error ? (
                 <div className="col-span-4 text-center text-xl text-red-500 py-12">{error}</div>
@@ -485,8 +533,9 @@ const FashionTemplate = () => {
                     >
                       <img
                         src={product.mainImg?.url || product.image || ''}
-                        alt={product.name}
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                        alt={shopProductName(product)}
+                        loading="lazy"
+                        className={`w-full h-full ${["Pants", "Shorts"].includes(product.category?.name) ? "object-contain bg-[#f2f2f2]" : "object-cover"} group-hover:scale-105 transition-transform duration-300`}
                       />
                       
                       {/* Virtual Try-On Button - appears on hover */}
@@ -496,7 +545,7 @@ const FashionTemplate = () => {
                           setSelectedProduct(product);
                           setShowVirtualTryOn(true);
                         }}
-                        className="absolute bottom-4 left-1/2 -translate-x-1/2 px-4 py-2 bg-[#BFAF92] text-white rounded-full opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex items-center gap-2 font-semibold text-sm hover:bg-[#a89d7e] z-10"
+                        className="absolute bottom-4 left-1/2 -translate-x-1/2 px-4 py-2 bg-[#BFAF92] text-white rounded-full opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex items-center gap-2 font-semibold text-[0.9625rem] hover:bg-[#a89d7e] z-10"
                       >
                         <HiSparkles className="text-lg" />
                         Try On
@@ -505,10 +554,10 @@ const FashionTemplate = () => {
 
                     {/* Product Info */}
                     <div className="space-y-1">
-                      <h3 className="text-sm font-normal text-gray-800 group-hover:underline">
-                        {product.name}
+                      <h3 className="text-[0.9625rem] font-normal text-gray-800 group-hover:underline">
+                        <Link to={`/product?id=${product.id}`}>{shopProductName(product)}</Link>
                       </h3>
-                      <p className="text-sm text-gray-600">
+                      <p className="text-[0.9625rem] font-bold text-gray-600">
                         {formatVND(product.price)}
                       </p>
                     </div>
@@ -521,11 +570,38 @@ const FashionTemplate = () => {
       </section>
 
 
-      {/* Recently Viewed Section */}
-      <section className="py-16 px-8 h-full text-center ">
-        <h2 className="text-3xl font-Jsans mb-8">Recently viewed</h2>
-
-      </section>
+      {recentProducts.length > 0 && (
+        <section className="mt-20 px-8 relative" aria-labelledby="recently-viewed">
+          <div className="mb-6 flex items-center justify-between gap-3">
+            <h2 id="recently-viewed" className="text-2xl font-Jsans text-[#353535]">Recently viewed</h2>
+            {recentProducts.length > 1 && <div className="flex gap-2 text-[#353535]">
+              <button type="button" aria-label="Scroll recently viewed left" onClick={() => scrollRecent(-1)}
+                className="h-10 w-10 rounded-full border border-current text-2xl hover:bg-[#f5edde]">‹</button>
+              <button type="button" aria-label="Scroll recently viewed right" onClick={() => scrollRecent(1)}
+                className="h-10 w-10 rounded-full border border-current text-2xl hover:bg-[#f5edde]">›</button>
+            </div>}
+          </div>
+          <div ref={recentSlider} className="flex snap-x snap-mandatory gap-5 overflow-x-auto scrollbar-hide scroll-smooth">
+            {recentProducts.map(product => {
+              const image = product.mainImg?.url || product.extraImgs?.[0]?.url;
+              return (
+                <Link key={product.id} to={`/product?id=${product.id}`}
+                  className="group block min-w-[80%] max-w-[360px] snap-start overflow-hidden rounded-lg transition-shadow hover:shadow-md sm:min-w-[48%] md:min-w-[33.3333%] lg:min-w-[25%]">
+                  <div className="grid aspect-[3/4] w-full place-items-center overflow-hidden bg-[#f0e7d8]">
+                    {image ? <img src={image} alt={shopProductName(product)} loading="lazy"
+                      className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105" />
+                      : <span className="text-gray-600">No image</span>}
+                  </div>
+                  <div className="p-3 font-Jsans text-[#353535]">
+                    <p>{shopProductName(product)}</p>
+                    <p className="text-sm">{Number(product.price).toLocaleString('vi-VN')} VND</p>
+                  </div>
+                </Link>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       <section className=" py-8 px-12 font-Jsans">
         <div className="container  text-left">
@@ -565,7 +641,7 @@ const FashionTemplate = () => {
             </button>
           </div>
           <p className="text-[#434237] text-sm font-light leading-relaxed">
-            Donec quam felis, ultricies nec, pellentesque eu, pretium quis, sem. Nulla consequat massa quis enim. Donec quam felis, ultricies nec, pellentesque eu, pretium quis, sem. Nulla consequat massa quis enim. Donec quam felis, ultricies nec, pellentesque eu, pretium quis, sem. Nulla consequat massa quis enim. Donec quam felis, ultricies nec, pellentesque eu, pretium quis, sem. Nulla consequat massa quis enim. Donec quam felis, ultricies nec, pellentesque eu, pretium quis, sem. Nulla consequat massa quis enim.
+            Explore our clothing collection, check the size guide, and choose the delivery option that works for you.
           </p>
         </div>
       </section>

@@ -5,7 +5,7 @@ import CartModal from '../cart';
 import CreateListingModal from './CreateListingModal';
 import axiosInstance from '../../configs/axiosInstance';
 import { useAuth } from '../../context/AuthContext';
-import toast from 'react-hot-toast';
+import { tradeNotice, TradeSelect, tradeDate } from './tradeTheme';
 import {
   IoSearchOutline,
   IoAddCircle,
@@ -14,7 +14,7 @@ import {
   IoArrowUpOutline
 } from 'react-icons/io5';
 
-const MarketplacePage = () => {
+const MarketplacePage = ({createIntent = false}) => {
   const navigate = useNavigate();
   const { user } = useAuth();
   const [activeTab, setActiveTab] = useState('all'); // 'all' or 'my'
@@ -23,7 +23,7 @@ const MarketplacePage = () => {
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(true);
   const [cartOpen, setCartOpen] = useState(false);
-  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [showCreateModal, setShowCreateModal] = useState(createIntent);
   const [taskbarExpanded, setTaskbarExpanded] = useState(false);
   const [searchExpanded, setSearchExpanded] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
@@ -42,6 +42,10 @@ const MarketplacePage = () => {
 
   useEffect(() => {
     fetchListings();
+    const timer = window.setInterval(() => {
+      if (!document.hidden) fetchListings(true);
+    }, 5000);
+    return () => window.clearInterval(timer);
   }, [page, filters, activeTab]);
 
   useEffect(() => {
@@ -67,42 +71,62 @@ const MarketplacePage = () => {
     };
   }, [hasMore, loading]);
 
-  const fetchListings = async () => {
-    setLoading(true);
+  const requestVersion = useRef(0);
+  const fetchListings = async (quiet = false) => {
+    const version = ++requestVersion.current;
+    if (!quiet) setLoading(true);
     try {
       let response;
       
       if (activeTab === 'my') {
         response = await axiosInstance.get('/c2c/my-listings');
-        setListings(response.data.data || response.data || []);
+        if (version !== requestVersion.current) return;
+        const search = filters.search.trim().toLowerCase();
+        const own = (response.data.data || []).filter(item =>
+          (!search || [item.clothes?.name, item.description].some(value => value?.toLowerCase().includes(search))) &&
+          (!filters.condition || item.condition === filters.condition) &&
+          (!filters.minPrice || item.price >= Number(filters.minPrice)) &&
+          (!filters.maxPrice || item.price <= Number(filters.maxPrice)));
+        setListings(own.sort((a, b) => ({
+          oldest: new Date(a.createdAt) - new Date(b.createdAt),
+          newest: new Date(b.createdAt) - new Date(a.createdAt),
+          price_low: a.price - b.price,
+          price_high: b.price - a.price
+        })[filters.sortBy]));
         setHasMore(false); // My listings returns all at once
       } else {
         const params = {
           page,
           limit: 20,
+          sortBy: filters.sortBy,
           ...(filters.search && { search: filters.search }),
           ...(filters.condition && { condition: filters.condition }),
           ...(filters.minPrice && { minPrice: filters.minPrice }),
           ...(filters.maxPrice && { maxPrice: filters.maxPrice })
         };
 
-        response = await axiosInstance.get('/c2c/listings', { params });
+        const pages = quiet && page > 1
+          ? await Promise.all(Array.from({ length: page }, (_, index) =>
+            axiosInstance.get('/c2c/listings', { params: { ...params, page: index + 1 } })))
+          : [await axiosInstance.get('/c2c/listings', { params })];
+        response = pages[0];
         
-        const newListings = response.data.data || response.data || [];
+        if (version !== requestVersion.current) return;
+        const newListings = [...new Map(pages.flatMap(entry => entry.data.data || []).map(item => [item.id, item])).values()];
         
-        if (page === 1) {
+        if (page === 1 || quiet) {
           setListings(newListings);
         } else {
           setListings(prev => [...prev, ...newListings]);
         }
         
-        setHasMore(newListings.length === 20);
+        setHasMore(page < (response.data.pagination?.totalPages ?? page));
       }
     } catch (error) {
       console.error('Error fetching listings:', error);
-      toast.error('Failed to load listings');
+      if (!quiet && version === requestVersion.current) tradeNotice('Failed to load listings');
     } finally {
-      setLoading(false);
+      if (version === requestVersion.current) setLoading(false);
     }
   };
 
@@ -124,7 +148,7 @@ const MarketplacePage = () => {
   };
 
   const handleViewListing = (listingId) => {
-    navigate(`/marketplace/listing/${listingId}`);
+    navigate(`/modattach/marketplace/listing/${listingId}`);
   };
 
   return (
@@ -144,7 +168,7 @@ const MarketplacePage = () => {
                 {activeTab === 'my' ? "You don't have any listings yet" : "No listings found"}
               </p>
               <button
-                onClick={() => navigate('/marketplace/create')}
+                onClick={() => navigate('/modattach/marketplace/create')}
                 className="px-6 py-2 bg-[#2D2D2D] text-white rounded-lg hover:bg-[#3D3D3D] transition-colors"
               >
                 Create First Listing
@@ -155,7 +179,7 @@ const MarketplacePage = () => {
               {listings.map((listing) => (
                 <div
                   key={listing.id}
-                  className="bg-[#BFAF92] rounded-lg shadow-md overflow-hidden hover:shadow-xl transition-all cursor-pointer"
+                  className="bg-[#e6dac4] rounded-lg shadow-md overflow-hidden hover:shadow-xl transition-all cursor-pointer"
                   onClick={() => handleViewListing(listing.id)}
                 >
                   {/* Listing Content */}
@@ -171,7 +195,7 @@ const MarketplacePage = () => {
                     <span className="text-[#434237] text-4xl font-bold">
                       {listing.clothes?.name || 'Item Name'}
                     </span>
-                    <div className="relative bg-[#BFAF92] rounded-xl overflow-hidden">
+                    <div className="relative bg-[#e6dac4] rounded-xl overflow-hidden">
                       <img
                         src={listing.images?.[0]?.imageUrl || '/placeholder.jpg'}
                         alt={listing.clothes?.name || 'Item Name'}
@@ -182,11 +206,12 @@ const MarketplacePage = () => {
                   <div className="px-4 pb-4">
                     <div className="flex items-center justify-between text-sm">
                       <div className="space-y-1">
+                        <div className="text-xs text-[#434237]">{tradeDate(listing.createdAt)}</div>
                         <div className="text-[#434237]">Size: {listing.size?.label || 'N/A'}</div>
                         <div className="text-[#434237]">Condition: {listing.condition}</div>
                       </div>
                       <div className="bg-[#434237] text-white px-4 py-2 rounded-lg font-bold">
-                        ₫{listing.price.toLocaleString()}
+                        {Number(listing.price).toLocaleString()} {listing.pointsPrice ? 'Points' : 'VND (legacy)'}
                       </div>
                     </div>
                   </div>
@@ -232,17 +257,7 @@ const MarketplacePage = () => {
               {/* Condition Filter */}
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-2">Condition</label>
-                <select
-                  value={filters.condition}
-                  onChange={(e) => handleFilterChange('condition', e.target.value)}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#2D2D2D]"
-                >
-                  <option value="">All Conditions</option>
-                  <option value="NEW">New</option>
-                  <option value="LIKE_NEW">Like New</option>
-                  <option value="GOOD">Good</option>
-                  <option value="FAIR">Fair</option>
-                </select>
+                <TradeSelect label="Condition" value={filters.condition} onChange={value => handleFilterChange("condition", value)} options={[["", "All Conditions"], ["NEW", "New"], ["LIKE_NEW", "Like New"], ["GOOD", "Good"], ["FAIR", "Fair"]]} />
               </div>
 
               {/* Price Range */}
@@ -269,16 +284,7 @@ const MarketplacePage = () => {
               {/* Sort By */}
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-2">Sort By</label>
-                <select
-                  value={filters.sortBy}
-                  onChange={(e) => handleFilterChange('sortBy', e.target.value)}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#2D2D2D]"
-                >
-                  <option value="newest">Newest First</option>
-                  <option value="oldest">Oldest First</option>
-                  <option value="price_low">Price: Low to High</option>
-                  <option value="price_high">Price: High to Low</option>
-                </select>
+                <TradeSelect label="Sort By" value={filters.sortBy} onChange={value => handleFilterChange("sortBy", value)} options={[["newest", "Newest First"], ["oldest", "Oldest First"], ["price_low", "Price: Low to High"], ["price_high", "Price: High to Low"]]} />
               </div>
 
               {/* Clear Filters Button */}
@@ -366,10 +372,10 @@ const MarketplacePage = () => {
       {/* Create Listing Modal */}
       {showCreateModal && (
         <CreateListingModal
-          onClose={() => setShowCreateModal(false)}
+          onClose={() => {setShowCreateModal(false);if(createIntent)navigate('/modattach/marketplace',{replace:true});}}
           onSuccess={() => {
             setShowCreateModal(false);
-            fetchListings();
+            if(createIntent)navigate('/modattach/marketplace',{replace:true});else fetchListings();
           }}
         />
       )}
